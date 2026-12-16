@@ -89,6 +89,28 @@ test('rankings use the wallet from the latest eligible match when a player chang
   assert.equal((await matches.getLeaderboard(null, 20, true))[0].walletAddress, newerWallet);
 });
 
+test('All Time combines valid history with approved results without leaking into a round or season', async () => {
+  const pending = { validationStatus: 'pending', independentlyVerified: false, prizeReview: null };
+  await record('approved');
+  await record('history', { ...pending, seasonId: 'earlier', gamePoints: 250 });
+  await record('rejected', { validationStatus: 'rejected' });
+  await record('denied', { ...pending, prizeReview: { decision: 'rejected' } });
+  await record('unsupported', { ...pending, levelNumber: 99, gamePoints: 2000 });
+  await record('guest', { provider: 'guest' });
+  await record('other-mode', { mode: 'team' });
+  await record('unreviewed', { ...pending, gamePoints: 50, independentlyVerified: true });
+  await record('unverified', { independentlyVerified: false, gamePoints: 25 });
+  await store.grantPass(player.id, season, 'display-only', '2026-10-05T12:00:00Z');
+  const all = await matches.getAllTimeStandings(player.id);
+  assert.deepEqual(all.rows.map(r => [r.totalPoints, r.matches]), [[425, 4]]);
+  assert.deepEqual(all.me, all.rows[0]);
+  const period = competitions.cycleAt(Date.parse('2026-10-05T10:10:00Z'));
+  for (const board of [await competitions.board(period), await matches.getLeaderboard(season.id)]) {
+    assert.deepEqual(board.map(r => [r.totalPoints, r.matches]), [[100, 1]]);
+  }
+  assert.equal((await matches.getPlayerStats(player.id)).totalPoints, 100);
+});
+
 test('buying a pass includes every eligible earlier season match and preserves cycle eligibility', async () => {
   await record('old', { createdAt: '2026-10-01T00:01:00.000Z' });
   await record('recent');

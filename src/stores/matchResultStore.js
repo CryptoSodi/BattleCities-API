@@ -139,7 +139,71 @@ async function storeResult(player, season, input) {
   return result;
 }
 
-// Aggregated Game Points per player, ranked. seasonId null/'' => all-time.
+// Display only. Never feed these totals into progression, reviews or prize allocation.
+// History can have stored points without a replay. New unranked matches store
+// zero competitive points, so derive their display value from the saved result.
+async function getAllTimeStandings(playerId = null, limit = 20) {
+  const viewer = isValidPlayerId(playerId) ? playerId : null;
+  const top = Math.min(MAX_LEADERBOARD_LIMIT, Math.max(0, Math.trunc(limit) || 0));
+  let standings;
+  if (hasPersistentConfig()) {
+    await ensureSchema();
+    const result = await getPgPool().query(
+      `WITH totals AS (
+         SELECT m.player_id,
+           (array_agg(m.wallet_address ORDER BY m.created_at DESC, m.id DESC))[1] AS wallet_address,
+           (array_agg(m.display_name ORDER BY m.created_at DESC, m.id DESC))[1] AS display_name,
+           SUM(CASE WHEN m.game_points > 0 OR m.replay_id IS NULL THEN m.game_points
+             ELSE LEAST(${MATCH_POINT_CAP}, m.score / ${SCORE_DIVISOR}
+               + (m.level_number - 1) * ${LEVEL_CLEAR_BONUS}
+               + CASE WHEN m.won THEN ${WIN_BONUS} ELSE 0 END) END)::bigint AS total_points,
+           COUNT(*)::int AS matches
+         FROM ${TABLE_NAME} m
+         LEFT JOIN battlecity_replays r ON r.id = m.replay_id AND r.player_id = m.player_id
+         WHERE m.provider = 'wallet' AND m.mode = 'single'
+           AND m.validation_status IN ('pending', 'accepted')
+           AND m.level_number BETWEEN 1 AND ${MAX_LEVEL_INPUT}
+           AND m.score BETWEEN 0 AND ${MAX_SCORE_INPUT}
+           AND m.game_points BETWEEN 0 AND ${MATCH_POINT_CAP}
+           AND (m.replay_id IS NULL OR r.validation_status <> 'rejected')
+           AND NOT EXISTS (SELECT 1 FROM battlecity_match_prize_reviews a
+             WHERE a.result_id = m.id AND a.decision = 'rejected')
+         GROUP BY m.player_id
+       ), standings AS (
+         SELECT *, ROW_NUMBER() OVER (ORDER BY total_points DESC, player_id ASC) AS rank FROM totals
+       )
+       SELECT * FROM standings WHERE rank <= $1 OR player_id = $2 ORDER BY rank`,
+      [top, viewer],
+    );
+    standings = result.rows.map(row => ({
+      playerId: row.player_id, walletAddress: row.wallet_address, displayName: row.display_name,
+      rank: Number(row.rank), totalPoints: Number(row.total_points), matches: row.matches,
+    }));
+  } else {
+    const replayOwners = await require('./unityReplayStore').localReplayOwners();
+    const totals = await aggregateFileResults(null, row => allTimeDisplayPoints(row, replayOwners));
+    standings = totals.sort((a, b) => b.totalPoints - a.totalPoints ||
+      (a.playerId < b.playerId ? -1 : a.playerId > b.playerId ? 1 : 0))
+      .map((row, index) => ({ ...row, rank: index + 1 }));
+  }
+  return {
+    rows: standings.filter(row => row.rank <= top),
+    me: viewer ? standings.find(row => row.playerId === viewer) || null : null,
+  };
+}
+
+function allTimeDisplayPoints(row, replayOwners) {
+  if (row.provider !== 'wallet' || row.mode !== 'single' || !isValidPlayerId(row.playerId) ||
+      !['pending', 'accepted'].includes(row.validationStatus) || row.prizeReview?.decision === 'rejected' ||
+      !Number.isInteger(row.levelNumber) || row.levelNumber < 1 || row.levelNumber > MAX_LEVEL_INPUT ||
+      !Number.isInteger(row.score) || row.score < 0 || row.score > MAX_SCORE_INPUT ||
+      !Number.isInteger(row.gamePoints) || row.gamePoints < 0 || row.gamePoints > MATCH_POINT_CAP) return null;
+  if (!row.replayId) return row.gamePoints;
+  if (replayOwners.get(row.replayId) !== row.playerId || typeof row.won !== 'boolean') return null;
+  return row.gamePoints || computeGamePoints(row);
+}
+
+// Competitive Game Points only, even when the query spans all seasons.
 async function getLeaderboard(seasonId, limit = 20) {
   const safeLimit = Math.max(
     1,
@@ -521,7 +585,7 @@ async function getPublicPlayerReplay(playerId, resultId) {
   return replays.length > 0 ? replays : [source.replay_json];
 }
 
-async function aggregateFileResults(scopeSeasonId) {
+async function aggregateFileResults(scopeSeasonId, displayPoints = null) {
   const passes = scopeSeasonId === null ? null : new Map((await require('./competitionStore').listPasses(scopeSeasonId))
     .map((pass) => [pass.playerId, pass]));
   let files;
@@ -550,7 +614,9 @@ async function aggregateFileResults(scopeSeasonId) {
     if (typeof result !== 'object' || result === null) {
       continue;
     }
-    if (!eligibleLocal(result)) continue;
+    if (!displayPoints && !eligibleLocal(result)) continue;
+    const points = displayPoints ? displayPoints(result) : result.gamePoints;
+    if (points == null) continue;
     if (scopeSeasonId !== null && result.seasonId !== scopeSeasonId) {
       continue;
     }
@@ -567,9 +633,10 @@ async function aggregateFileResults(scopeSeasonId) {
       totalPoints: 0,
       matches: 0,
     };
-    existing.totalPoints += Number(result.gamePoints) || 0;
+    existing.totalPoints += Number(points) || 0;
     existing.matches += 1;
-    updateLatestResultWallet(existing, result, latestResultByPlayer);
+    const latest = updateLatestResultWallet(existing, result, latestResultByPlayer);
+    if (displayPoints && latest) existing.displayName = result.displayName || 'Player';
     byPlayer.set(result.playerId, existing);
   }
 
@@ -608,7 +675,9 @@ function updateLatestResultWallet(row, result, latestByPlayer) {
   if (!previous || time > previous.time || (time === previous.time && id > previous.id)) {
     row.walletAddress = result.walletAddress || null;
     latestByPlayer.set(result.playerId, { time, id });
+    return true;
   }
+  return false;
 }
 
 function toPublicResult(result, replayAvailable = typeof result.replayId === 'string' && result.validationStatus !== 'rejected') {
@@ -686,6 +755,7 @@ module.exports = {
   getPlayerStats,
   computeGamePoints,
   validateFacts,
+  getAllTimeStandings,
   getLeaderboard,
   getLeaderboardInWindow,
   getPlayerRank,

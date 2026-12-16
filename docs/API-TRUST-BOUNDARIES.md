@@ -11,7 +11,7 @@ Local source review of the dispatch table at `aba38cd9` and the proposed remedia
 | POST auth/cherry | Launch bearer token, exact Cherry origin | Verify issuer, audience, signature and validity. Bind stable Cherry ID and wallet per session. The API returns a bearer session. |
 | POST auth/cherry-chat | Cherry session | Scoped chat token. Check audience, expiry and key rotation operationally. |
 | GET, PUT player | Session | Verified progression and high score on read. Direct score writes refused. Stored historical highs remain intact. |
-| GET players/{playerId}/profile | Public player ID and page | Public wallet, dates, reviewed totals, recent non-rejected claims with review state. Review data minimization and consent for public history. |
+| GET players/{playerId}/profile | Public player ID and page | Public wallet, dates, All Time display totals, reviewed season totals and high scores, recent non-rejected claims with review state. Review data minimization and consent for public history. |
 | GET players/{playerId}/profile/matches/{matchId}/replay | Public IDs | Playback requires the matching player, attached result and non-rejected recording. Public playback includes inputs. |
 | GET, POST, DELETE presence | Visitor cookie, optional session, client ID and activity | Counts and expiring heartbeats. Never a match or payment receipt. |
 | POST notifications/devices | Device token, platform and permission, optional session | Upsert or relink device. Review proof of token possession and logout/unlink behavior. |
@@ -25,7 +25,7 @@ Local source review of the dispatch table at `aba38cd9` and the proposed remedia
 | GET, POST replays/unity and GET replays/unity/status | Session owner, recording or ID | Bounded evidence and status. Same evidence retries return the same ID. Reproduction never grants approval. Only the owning wallet receives outstanding tickets for reviewed matches. |
 | GET, POST replays and POST replays/validate | Legacy replay cookie, optional player association, claimed inputs, session and completion | Legacy storage and validation stay outside ranked authority. |
 | POST matches/submit | Session, stage, score, win, replay ID | Validate schema and compare claims to owned evidence. Zero points pending. No recording means unsaved, unranked compatibility only. |
-| GET rankings, seasons/current | Scope and season, optional player | Wallet standings or verified trading, time and pass constraints. Hold earlier gaming snapshots pending reconciliation. |
+| GET rankings, seasons/current | Scope and season, optional player | All Time gaming includes supported historical and unranked wallet results for display only. Round and season gaming require independent verification and admin approval. Season gaming also requires a pass. Trading remains separate. Hold earlier gaming snapshots pending reconciliation. |
 | GET leaderboard/rewards, leaderboard/cycles, leaderboard/payouts | Cycle, page, player or period filter | Live window, historic snapshot and public payment status. Historical lookup can close elapsed cycles. Never use a submitted score or a payment-history row as payout authority. |
 | POST magicblock/session, magicblock/drop | Session, experimental origin, gameplay ID and drop index | Devnet feature gate. Excluded from ranked starts. Confirm external cost ceilings and program ownership before enabling. |
 

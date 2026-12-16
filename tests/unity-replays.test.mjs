@@ -157,6 +157,48 @@ test('replay-backed match submissions are owned, claim-bound and idempotent', as
   assert.equal((await matches.getPublicPlayerReplay(principal.current().id, first.result.id)).length, 1);
   principal.change(); assert.equal((await api.fetch(req('matches/submit', 'POST', facts))).status, 404);
 });
+test('All Time shows a saved unranked replay once, including the player below the top 20', async (t) => {
+  const player = auth(t).current();
+  process.env.BATTLECITY_COMPETITIONS_FILE = path.join(root, 'competitions.json');
+  const replay = await upload(await start());
+  const facts = { mode: 'single', levelNumber: 1, score: 1000, won: false };
+  const read = async route => {
+    const response = await api.fetch(req(route));
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const all = 'rankings?scope=gaming&seasonId=all';
+  const raw = await (await api.fetch(req('matches/submit', 'POST', facts))).json();
+  assert.equal(raw.result.saved, false);
+  assert.deepEqual((await read(all)).rows, []);
+  for (let i = 0; i < 2; i++) {
+    const submission = await api.fetch(req('matches/submit', 'POST', { ...facts, replayId: replay.id }));
+    assert.equal((await submission.json()).result.gamePoints, 0);
+  }
+  const startBoard = await read(all);
+  assert.equal(startBoard.includesUnranked, true);
+  assert.equal(startBoard.payoutEligible, false);
+  assert.deepEqual(startBoard.rows.map(r => [r.playerId, r.totalPoints, r.matches]), [[player.id, 100, 1]]);
+  assert.equal(startBoard.me.rank, 1);
+  for (let i = 0; i < 20; i++) {
+    const id = 'legacy-' + i;
+    await fs.writeFile(path.join(root, 'matches', id + '.json'), JSON.stringify({
+      ...facts, id, playerId: 'ply-' + id, provider: 'wallet', seasonId: 'old', gamePoints: 200,
+      score: 2000, createdAt: '2026-01-01T00:00:00Z', validationStatus: 'pending',
+    }));
+  }
+  const board = await read(all);
+  assert.equal(board.rows.length, 20);
+  assert.deepEqual([board.me.rank, board.me.totalPoints, board.me.matches], [21, 100, 1]);
+  const profile = (await read('players/' + player.id + '/profile')).item;
+  assert.deepEqual(profile.stats.allTime, { rank: 21, totalPoints: 100, matches: 1 });
+  assert.equal(profile.stats.currentSeason.rank, null);
+  assert.equal(profile.highscores.primary, 0);
+  assert.deepEqual((await read('rankings?scope=gaming')).rows, []);
+  assert.deepEqual((await read('leaderboard/rewards')).rows, []);
+  assert.equal(await matches.getPlayerRank(player.id, null), null);
+});
+
 test('multiplayer/debug/incomplete recordings store evidence without entering the single match board', async () => {
   for (const [mode, changes] of [['coop', {}], ['versus', {}], ['single', { debugUsed: true }], ['single', { inputs: [{ tick: 1, count: 120, commands: [0, 0, 0, 0], secondaries: [0, 0, 0, 0], enemyFire: false }] }], ['single', { completion: 'truncated' }], ['single', { completion: 'aborted' }]]) {
     const player = { id: 'ply-ineligible-' + mode + '-' + Object.keys(changes).join(''), provider: 'wallet' };
@@ -239,6 +281,9 @@ test('public match history flags exclude missing, rejected, wrong-owner and unat
   const noReplay = await matches.submitResult(owner, season, { levelNumber: 1, score: 0, won: false });
   principal.change(); const otherSession = await start(); const otherItem = await upload(otherSession);
   const wrongOwner = await matches.submitResult(owner, season, { ...facts, replayId: otherItem.id });
+  const display = (await matches.getAllTimeStandings(owner.id)).me;
+  assert.equal(display.totalPoints, 100);
+  assert.equal(display.matches, 2); // One owned recording and the zero-point historical result.
   t.mock.method(identity, 'resolveSession', () => null);
   let history = (await (await api.fetch(req(route))).json()).item.recentMatches;
   assert.equal(history.find((row) => row.id === attached.id).hasReplay, true);
@@ -252,6 +297,7 @@ test('public match history flags exclude missing, rejected, wrong-owner and unat
   const state = JSON.parse(await fs.readFile(process.env.BATTLECITY_UNITY_REPLAY_FILE, 'utf8'));
   state.sessions[session.id].record.validationStatus = 'rejected';
   await fs.writeFile(process.env.BATTLECITY_UNITY_REPLAY_FILE, JSON.stringify(state));
+  assert.equal((await matches.getAllTimeStandings(owner.id)).me.totalPoints, 0);
   history = (await (await api.fetch(req(route))).json()).item.recentMatches;
   const rejected = history.find((row) => row.id === attached.id);
   assert.equal(rejected.hasReplay, false); assert.equal(rejected.replayAvailable, false); assert.equal(rejected.replayId, null);

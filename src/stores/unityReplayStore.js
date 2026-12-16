@@ -145,6 +145,17 @@ async function findReplay(id, playerId, admin = false) {
   const session = Object.values((await readState()).sessions).find((entry) => entry.replayId === id && (admin || entry.playerId === playerId));
   return session?.record || null;
 }
+// Read local evidence once per standings request instead of parsing every replay for every match.
+async function localReplayOwners() {
+  if (storage.hasDatabaseConfig()) throw new Error('Local replay index is unavailable on PostgreSQL');
+  const owners = new Map();
+  for (const entry of Object.values((await readState()).sessions)) {
+    if (entry.record && isReplayId(entry.replayId) && entry.record.validationStatus !== 'rejected') {
+      owners.set(entry.replayId, entry.playerId);
+    }
+  }
+  return owners;
+}
 const readReplay = (id, playerId) => findReplay(id, playerId);
 const readReplayAdmin = (id) => findReplay(id, null, true);
 async function listSummaries(playerId, limit = 20) {
@@ -213,4 +224,4 @@ async function recordReproduction(id, evidence) {
   });
 }
 module.exports = { createSession, readSession, submitReplay, readReplay, readReplayAdmin, submitBoundMatch,
-  recordReproduction, listSummaries, toSession, toSummary, isReplayId, isSessionId };
+  recordReproduction, listSummaries, toSession, toSummary, isReplayId, isSessionId, localReplayOwners };

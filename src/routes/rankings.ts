@@ -6,10 +6,7 @@ const playerPolicy = require('../services/playerPolicy');
 const competitionStore = require('../stores/competitionStore');
 const tradingStore = require('../stores/tradingStore');
 const matchResultStore = require('../stores/matchResultStore');
-const playerStore = require('../stores/playerStore');
 const seasonStore = require('../stores/seasonStore');
-const sessionIdentity = require('../services/sessionIdentity');
-const sessionStore = require('../stores/sessionStore');
 
 export function OPTIONS(request: Request): Response {
   return createOptionsResponse(request);
@@ -37,25 +34,30 @@ export async function GET(request: Request): Promise<Response> {
   const player = await resolveSessionPlayer(request);
   const period = seasonId === null ? null : await competitionStore.getPeriod(`season:${scope}:${seasonId}`);
   const underReview = await require('../services/competitions').snapshotNeedsReview(period);
+  const allTime = scope === 'gaming' && seasonId === null
+    ? await matchResultStore.getAllTimeStandings(player?.id) : null;
   let rows = [];
-  if (period?.closedAt) {
+  if (allTime) {
+    rows = allTime.rows;
+  } else if (period?.closedAt) {
     rows = underReview ? [] : period.rows || [];
   } else if (scope === 'gaming') {
-      rows = await matchResultStore.getLeaderboard(seasonId, 20);
+    rows = await matchResultStore.getLeaderboard(seasonId, 20);
   } else {
     rows = await tradingStore.getLeaderboard(season?.startsAt || null, season?.endsAt || null, 20, player?.id || null);
   }
 
   const listedMe = player ? rows.find((r: any) => r.playerId === player.id) : null;
   const me = listedMe || (period?.closedAt || scope === 'trading'
-    ? (player ? rows.find((r: any) => r.playerId === player.id) || { displayName: player.displayName, rank: null,
+    ? (player ? { displayName: player.displayName, rank: null,
         totalPoints: period?.closedAt ? null : 0, matches: period?.closedAt ? null : 0, outsideSnapshot: !!period?.closedAt } : null)
-    : await resolveMe(request, scope, seasonId));
+    : await resolveMe(player, seasonId, allTime?.me));
   const pass = player && seasonId && scope === 'gaming' ? await competitionStore.getPass(player.id, seasonId) : null;
 
   return createJsonResponse(request, {
     scope,
     seasonId,
+    ...(allTime ? { includesUnranked: true, payoutEligible: false } : {}),
     underReview,
     archived: !!period?.closedAt,
     snapshotLimit: period?.closedAt ? 100 : null,
@@ -67,24 +69,7 @@ export async function GET(request: Request): Promise<Response> {
   });
 }
 
-async function resolveMe(
-  request: Request,
-  scope: string,
-  seasonId: string | null,
-): Promise<any> {
-  const sessionId = sessionIdentity.resolveSession(
-    request.headers.get('cookie') || '',
-  );
-  if (sessionId === null) {
-    return null;
-  }
-
-  const session = await sessionStore.readSession(sessionId);
-  if (session === null || session.playerId === null) {
-    return null;
-  }
-
-  const player = await playerStore.readPlayerForSession(session);
+async function resolveMe(player: any, seasonId: string | null, allTimeRank: any): Promise<any> {
   if (player === null) {
     return null;
   }
@@ -100,11 +85,7 @@ async function resolveMe(
     };
   }
 
-  if (scope !== 'gaming') {
-    return { displayName: player.displayName, rank: null, totalPoints: 0 };
-  }
-
-  const rank = await matchResultStore.getPlayerRank(player.id, seasonId);
+  const rank = seasonId === null ? allTimeRank : await matchResultStore.getPlayerRank(player.id, seasonId);
   return {
     playerId: player.id,
     displayName: player.displayName,

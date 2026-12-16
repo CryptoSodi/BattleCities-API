@@ -37,6 +37,16 @@ test('PostgreSQL replay row locks preserve ownership, immutable uploads and one 
     await assert.rejects(matches.submitResult(player, season, facts), { code: '23505' });
     const count = await database.getPool().query('SELECT COUNT(*)::int AS count FROM battlecity_match_results WHERE player_id=$1', [player.id]);
     assert.equal(count.rows[0].count, 1);
+    // The restored production copy may already have more than 20 players.
+    const display = await matches.getAllTimeStandings(player.id, 0);
+    assert.deepEqual(display.rows, []);
+    assert.equal(display.me.totalPoints, matches.computeGamePoints(facts));
+    assert.equal(display.me.matches, 1);
+    assert.equal(await matches.getPlayerRank(player.id, null), null);
+    assert.equal(await matches.getPlayerRank(player.id, season.id), null);
+    const cycle = await matches.getLeaderboardInWindow(null, season.startsAt, season.endsAt, 10, player.id);
+    assert.ok(!cycle.some(r => r.playerId === player.id));
+    assert.equal((await matches.getPlayerStats(player.id)).totalPoints, 0);
     assert.deepEqual(await matches.getPublicPlayerReplay(player.id, linked[0].id), [fixture]);
     assert.equal(await matches.getPublicPlayerReplay('ply-other-player', linked[0].id), null);
     let history = await matches.getPlayerResults(player.id);
@@ -50,6 +60,7 @@ test('PostgreSQL replay row locks preserve ownership, immutable uploads and one 
     history = await matches.getPlayerResults(player.id);
     assert.equal(history[0].hasReplay, false); assert.equal(history[0].replayAvailable, false); assert.equal(history[0].replayId, null);
     assert.equal(await matches.getPublicPlayerReplay(player.id, linked[0].id), null);
+    assert.equal((await matches.getAllTimeStandings(player.id)).me, null);
   } finally {
     await database.getPool().query('DELETE FROM battlecity_unity_replay_sessions WHERE player_id=$1', [player.id]);
     await database.getPool().query('DELETE FROM battlecity_match_results WHERE player_id=$1', [player.id]);

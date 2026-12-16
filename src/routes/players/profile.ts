@@ -38,7 +38,7 @@ export async function GET(
   const currentSeason = await seasonStore.getCurrentSeason();
   const page = readPage(request);
   const [allTime, season, recentMatches, totalMatches, stats] = await Promise.all([
-    matchResultStore.getPlayerRank(player.id, null),
+    matchResultStore.getAllTimeStandings(player.id, 0),
     matchResultStore.getPlayerRank(player.id, currentSeason.id),
     matchResultStore.getPlayerResults(
       player.id,
@@ -64,7 +64,7 @@ export async function GET(
         source: 'ranked-single',
       },
       stats: {
-        allTime: toPublicRank(allTime),
+        allTime: toPublicRank(allTime.me),
         currentSeason: {
           id: currentSeason.id,
           name: currentSeason.name,
