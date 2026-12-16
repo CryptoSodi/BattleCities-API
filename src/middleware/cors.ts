@@ -8,7 +8,7 @@ function isAllowedOrigin(origin: string | null): boolean {
     if (url.origin !== origin || !['https:', 'http:'].includes(url.protocol)) return false;
     if (require('../config/storageConfig').isProductionRuntime()) {
       const origins = (process.env.BATTLECITY_WEB_ORIGINS ||
-        'https://battlecities.com,https://www.battlecities.com,https://play.battlecities.com,https://cherry.battlecities.com,https://api.battlecities.com');
+        'https://battlecities.com,https://www.battlecities.com,https://play.battlecities.com,https://cherry.battlecities.com,https://admin.battlecities.com,https://api.battlecities.com');
       return url.protocol === 'https:' && origins.split(',').some(value => value.trim() === origin);
     }
     const host = url.hostname.toLowerCase();

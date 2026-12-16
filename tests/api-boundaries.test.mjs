@@ -21,12 +21,13 @@ test('production browser writes enforce exact HTTPS origins before invoking hand
     process.env.NODE_ENV = 'production';
     delete process.env.BATTLECITY_WEB_ORIGINS;
     const ok = () => new Response(null, { status: 204 });
-    for (const origin of ['https://play.battlecities.com','https://cherry.battlecities.com','https://www.battlecities.com']) {
+    for (const origin of ['https://play.battlecities.com','https://cherry.battlecities.com','https://admin.battlecities.com','https://www.battlecities.com']) {
       const response = await withCors(request('session', { origin }, {}), ok);
       assert.equal(response.status, 204);
       assert.equal(response.headers.get('access-control-allow-origin'), origin);
     }
     for (const headers of [{ origin: 'http://play.battlecities.com' }, { origin: 'https://preview.battlecities.com' },
+      { origin: 'http://admin.battlecities.com' }, { origin: 'https://admin.battlecities.com.example' },
       { origin: 'http://localhost:1234' }, { cookie: 'fixture=1', 'content-type': 'text/plain' }, { origin: 'null' }, { 'sec-fetch-site': 'cross-site' }]) {
       const response = await withCors(request('session', headers, {}), () => assert.fail('write was dispatched'));
       assert.equal(response.status, 403);
@@ -36,6 +37,43 @@ test('production browser writes enforce exact HTTPS origins before invoking hand
   } finally {
     if (old === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = old;
     if (web !== undefined) process.env.BATTLECITY_WEB_ORIGINS = web;
+  }
+});
+
+test('production Command Center can read the signed-out session and preflight wallet login', async () => {
+  const old = process.env.NODE_ENV;
+  const web = process.env.BATTLECITY_WEB_ORIGINS;
+  const origin = 'https://admin.battlecities.com';
+  const api = 'https://api.battlecities.com/api/';
+  try {
+    process.env.NODE_ENV = 'production';
+    delete process.env.BATTLECITY_WEB_ORIGINS;
+    for (const [route, method] of [['admin/session', 'GET'], ['session', 'PUT'], ['session', 'POST']]) {
+      const preflight = await dispatch(new Request(api + route, { method: 'OPTIONS', headers: {
+        origin, 'access-control-request-method': method, 'access-control-request-headers': 'content-type',
+      } }));
+      assert.equal(preflight.status, 204);
+      assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
+      assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true');
+      assert.ok(preflight.headers.get('access-control-allow-methods').split(',').includes(method));
+      assert.match(preflight.headers.get('access-control-allow-headers'), /\bcontent-type\b/i);
+    }
+    const session = await dispatch(new Request(api + 'admin/session', {
+      headers: { origin, 'content-type': 'application/json' },
+    }));
+    assert.equal(session.status, 401);
+    assert.equal(session.headers.get('access-control-allow-origin'), origin);
+    assert.equal(session.headers.get('access-control-allow-credentials'), 'true');
+    assert.equal((await session.json()).authenticated, false);
+
+    // An explicit list replaces the defaults, even for the official dashboard.
+    process.env.BATTLECITY_WEB_ORIGINS = 'https://play.battlecities.com';
+    const denied = await withCors(request('session', { origin }, {}), () => assert.fail('write was dispatched'));
+    assert.equal(denied.status, 403);
+    assert.equal(denied.headers.has('access-control-allow-origin'), false);
+  } finally {
+    if (old === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = old;
+    if (web === undefined) delete process.env.BATTLECITY_WEB_ORIGINS; else process.env.BATTLECITY_WEB_ORIGINS = web;
   }
 });
 
