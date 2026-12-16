@@ -42,3 +42,15 @@ test('BATC drop migration enforces one request and fixed reward amounts', async 
   assert.match(sql, /amount IN \(0, 100, 200\)/);
   assert.match(sql, /delivery_raw_transaction/);
 });
+
+test('unknown, failed and expired transfers stay on hold without creating replacement payments', async () => {
+  const receipt = { deliverySignature: 'synthetic', deliveryBlockhash: 'mock', deliveryRawTransaction: 'inert', deliveryLastValidBlockHeight: 99 };
+  for (const [status, height, expected] of [
+    [null, 98, 'retry'], [null, 100, 'review'], [{ err: true, confirmationStatus: 'finalized' }, 100, 'review'],
+    [{ err: null, confirmationStatus: 'processed' }, 98, 'review'],
+    [{ err: null, confirmationStatus: 'finalized' }, 100, 'delivered'],
+  ]) {
+    const rpc = { getSignatureStatuses: async () => ({ value: [status] }), getBlockHeight: async () => height };
+    assert.equal(await drops.resolveExistingDelivery(rpc, receipt), expected);
+  }
+});

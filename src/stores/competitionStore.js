@@ -113,7 +113,7 @@ async function closePeriod(id, rows, payouts) {
     const p = s.periods.find((item) => item.id === id);
     if (!p) throw new Error('Unknown ranking period.');
     if (p.closedAt) return p;
-    p.rows = rows; p.closedAt = new Date().toISOString();
+    p.standingsVersion = 1; p.rows = rows; p.closedAt = new Date().toISOString();
     s.payouts.push(...payouts.map((item) => ({ ...item, createdAt: p.closedAt, delivery: null, error: null, paidAt: null })));
     return p;
   }, true);
@@ -126,13 +126,13 @@ async function closePeriod(id, rows, payouts) {
       (id, period_id, player_id, wallet_address, rank, amount, token_config, status)
       VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8)`,
     [item.id, id, item.playerId, item.walletAddress, item.rank, item.amount, JSON.stringify(item.tokenConfig), item.status]);
-    await query('UPDATE battlecity_ranking_periods SET rows_json = $2::jsonb, closed_at = NOW() WHERE id = $1', [id, JSON.stringify(rows)]);
+    await query('UPDATE battlecity_ranking_periods SET standings_version = 1, rows_json = $2::jsonb, closed_at = NOW() WHERE id = $1', [id, JSON.stringify(rows)]);
     return getPeriod(id);
   });
 }
 function periodFromRow(r) {
   return { id: r.id, kind: r.kind, scope: r.scope, seasonId: r.season_id,
-    startsAt: iso(r.starts_at), endsAt: iso(r.ends_at), policy: r.policy, rows: r.rows_json, closedAt: iso(r.closed_at) };
+    startsAt: iso(r.starts_at), endsAt: iso(r.ends_at), policy: r.policy, standingsVersion: r.standings_version, rows: r.rows_json, closedAt: iso(r.closed_at) };
 }
 async function listPayouts({ periodId = null, playerId = null, before = null, limit = 50, pending = false } = {}) {
   if (!persistent()) return local((s) => s.payouts.filter((p) => (!periodId || p.periodId === periodId)

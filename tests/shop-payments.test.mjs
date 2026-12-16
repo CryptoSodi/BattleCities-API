@@ -101,3 +101,36 @@ test('verifies an exact Token-2022 BATC transfer to the treasury ATA', () => {
     },
   }]), tokenQuote, config));
 });
+
+test('settlement requires the right signer, currency, token program, mint, accounts, amount and memo', () => {
+  const ata = owner => getAssociatedTokenAddressSync(mint, owner, false, TOKEN_2022_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID).toBase58();
+  const info = { authority: wallet.toBase58(), source: ata(wallet), destination: ata(treasury),
+    mint: mint.toBase58(), tokenAmount: { amount: '150000000', decimals: 6 } };
+  const payment = transaction([{ program: 'spl-token', programId: TOKEN_2022_PROGRAM_ID.toBase58(),
+    parsed: { type: 'transferChecked', info } }]);
+  const tokenQuote = { ...quote, currency: 'token', amountAtomic: info.tokenAmount.amount };
+  const verify = tx => shop.verifyPayment(tx, tokenQuote, config);
+  assert.doesNotThrow(() => verify(payment));
+  assert.throws(() => shop.verifyPayment(payment, quote, config));
+  for (const change of [
+    { source: ata(treasury) }, { destination: ata(wallet) }, { authority: treasury.toBase58() },
+    { mint: wallet.toBase58() }, { tokenAmount: { amount: '149999999', decimals: 6 } },
+    { tokenAmount: { amount: '150000000', decimals: 5 } },
+  ]) {
+    const tx = structuredClone(payment);
+    Object.assign(tx.transaction.message.instructions[0].parsed.info, change);
+    assert.throws(() => verify(tx));
+  }
+  for (const change of [
+    tx => { tx.transaction.message.accountKeys[0].signer = false; },
+    tx => { tx.transaction.message.instructions[1].parsed = 'different'; },
+    tx => { tx.transaction.message.instructions[0].programId = wallet.toBase58(); },
+    tx => { tx.blockTime += 3600; },
+    tx => { tx.meta = null; },
+    tx => { tx.meta.err = { error: true }; },
+  ]) {
+    const tx = structuredClone(payment);
+    change(tx);
+    assert.throws(() => verify(tx));
+  }
+});

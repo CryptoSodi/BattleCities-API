@@ -5,6 +5,12 @@ function isAllowedOrigin(origin: string | null): boolean {
 
   try {
     const url = new URL(origin);
+    if (url.origin !== origin || !['https:', 'http:'].includes(url.protocol)) return false;
+    if (require('../config/storageConfig').isProductionRuntime()) {
+      const origins = (process.env.BATTLECITY_WEB_ORIGINS ||
+        'https://battlecities.com,https://www.battlecities.com,https://play.battlecities.com,https://cherry.battlecities.com,https://api.battlecities.com');
+      return url.protocol === 'https:' && origins.split(',').some(value => value.trim() === origin);
+    }
     const host = url.hostname.toLowerCase();
     const cloudflarePagesHost = 'battlecities-web.pages.dev';
     const githubPagesTestHost = 'cryptosodi.github.io';
@@ -12,7 +18,7 @@ function isAllowedOrigin(origin: string | null): boolean {
     return (
       host === 'localhost' ||
       host === '127.0.0.1' ||
-      host === '::1' ||
+      host === '[::1]' ||
       host.endsWith('.battlecities.com') ||
       host === 'battlecities.com' ||
       host === 'www.battlecities.com' ||
@@ -60,6 +66,19 @@ export async function withCors(
   request: Request,
   next: () => Response | Promise<Response>,
 ): Promise<Response> {
+  const origin = request.headers.get('origin');
+  // Browser writes must come from an allowed Origin. Native clients lack
+  // Fetch Metadata and send JSON. Do not allow simple cross-site forms.
+  const site = request.headers.get('sec-fetch-site');
+  const originless = site === 'cross-site' || (request.headers.has('cookie') &&
+    (site !== null || (request.method !== 'DELETE' &&
+      request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json')));
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) &&
+      (origin !== null ? !isAllowedOrigin(origin) : originless)) {
+    return new Response(JSON.stringify({ error: 'Origin not permitted' }), {
+      status: 403, headers: createCorsHeaders(request, { 'content-type': 'application/json' }),
+    });
+  }
   const response = await next();
   const headers = createCorsHeaders(request, response.headers);
 

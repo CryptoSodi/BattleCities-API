@@ -36,9 +36,10 @@ export async function GET(request: Request): Promise<Response> {
   if (seasonId !== null && !season) return createJsonResponse(request, { error: 'Season not found' }, 404);
   const player = await resolveSessionPlayer(request);
   const period = seasonId === null ? null : await competitionStore.getPeriod(`season:${scope}:${seasonId}`);
+  const underReview = await require('../services/competitions').snapshotNeedsReview(period);
   let rows = [];
   if (period?.closedAt) {
-    rows = period.rows || [];
+    rows = underReview ? [] : period.rows || [];
   } else if (scope === 'gaming') {
       rows = await matchResultStore.getLeaderboard(seasonId, 20);
   } else {
@@ -55,6 +56,7 @@ export async function GET(request: Request): Promise<Response> {
   return createJsonResponse(request, {
     scope,
     seasonId,
+    underReview,
     archived: !!period?.closedAt,
     snapshotLimit: period?.closedAt ? 100 : null,
     currentSeason: seasonStore.toPublicSeason(currentSeason),

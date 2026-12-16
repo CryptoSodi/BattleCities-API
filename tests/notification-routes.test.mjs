@@ -139,8 +139,16 @@ test('broadcast delivery includes enabled anonymous devices, filters other platf
   await register(token('broadcast-denied'), 'denied');
   await devices.upsertDevice(null, { token: token('broadcast-ios'), permission: 'granted', platform: 'ios' });
   let active = 0; let peak = 0;
+  // Each mock request re-reads the local device file. Hold the first send
+  // until another starts, independent of Windows I/O scheduling.
+  let release;
+  const simultaneous = new Promise(resolve => { release = resolve; });
+  const timeout = setTimeout(release, 2000);
   sendResponse = async () => {
-    peak = Math.max(peak, ++active); await new Promise(setImmediate); active--;
+    peak = Math.max(peak, ++active);
+    if (peak > 1) { clearTimeout(timeout); release(); }
+    await simultaneous;
+    active--;
     return Response.json({ name: 'sent' });
   };
   const response = await call('admin/notifications', 'POST', { audience: 'all', ...notice }, admin.cookie);

@@ -7,7 +7,7 @@ export async function withErrorHandling(
   try {
     return await next();
   } catch (error) {
-    console.error('[battlecities-api] route failed', error);
+    console.error('[battlecities-api] route failed');
 
     return new Response(JSON.stringify({ error: 'Internal server error' }), {
       status: 500,

@@ -43,13 +43,13 @@ test('guest identity resumes by cookie and keeps progress without prize or admin
   const consume = { itemId: 'shield', powerupType: 'shield', requestId: 'powerup:guest-test-1' };
   assert.equal((await call('economy/powerups/consume', 'POST', consume, cookie)).status, 200);
   assert.equal((await (await call('economy/powerups/consume', 'POST', consume, cookie)).json()).idempotent, true);
-  const match = await (await call('matches/submit', 'POST', { mode: 'single', score: 5000, levelNumber: 1, gamePoints: 999999, validationStatus: 'accepted' }, cookie)).json();
-  assert.equal(match.result.gamePoints, 500); assert.equal(match.result.validationStatus, 'pending');
+  const match = await (await call('matches/submit', 'POST', { mode: 'single', score: 5000, levelNumber: 1, won: false, gamePoints: 999999, validationStatus: 'accepted' }, cookie)).json();
+  assert.equal(match.result.gamePoints, 0); assert.equal(match.result.validationStatus, 'unranked');
   assert.equal((await call('matches/submit', 'POST', { mode: 'multi' }, cookie)).status, 400);
   const player = await (await call('player', 'GET', undefined, cookie)).json();
-  assert.equal(player.player.progression.points, 500);
+  assert.equal(player.player.progression.points, 0);
   const profile = await (await call(`players/${guest.playerId}/profile`)).json();
-  assert.equal(profile.item.stats.allTime.totalPoints, 500); assert.equal(profile.item.stats.allTime.rank, null);
+  assert.equal(profile.item.stats.allTime.totalPoints, 0); assert.equal(profile.item.stats.allTime.rank, null);
   assert.deepEqual((await (await call('leaderboard/rewards', 'GET', undefined, cookie)).json()).rows, []);
   for (const endpoint of ['admin/session', 'economy/purchase/quote', 'trading/swap/quote', 'integrations/x/oauth/native/start']) {
     assert.equal((await call(endpoint, endpoint === 'admin/session' ? 'GET' : 'POST', endpoint === 'admin/session' ? undefined : {}, cookie)).status, 403, endpoint);

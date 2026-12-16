@@ -145,8 +145,12 @@ test('replay-backed match submissions are owned, claim-bound and idempotent', as
   const principal = auth(t); const session = await start(); const item = await upload(session);
   const facts = { replayId: item.id, mode: 'single', levelNumber: 1, score: 1000, won: false };
   assert.equal((await api.fetch(req('matches/submit', 'POST', { ...facts, score: 9000 }))).status, 409);
+  const unsupported = { mode: 'single', levelNumber: 99, score: 1000000, won: true };
+  assert.equal((await api.fetch(req('matches/submit', 'POST', unsupported))).status, 400);
+  assert.equal(await matches.getPlayerResultCount(principal.current().id), 0);
   const first = await (await api.fetch(req('matches/submit', 'POST', facts))).json();
-  assert.equal(first.result.validationStatus, 'pending'); assert.equal(first.result.replayId, item.id);
+  assert.equal(first.result.validationStatus, 'unranked'); assert.equal(first.result.replayId, item.id);
+  assert.equal(first.result.evidenceStatus, 'pending'); assert.equal(first.result.gamePoints, 0);
   const repeated = await Promise.all(Array.from({ length: 4 }, () => api.fetch(req('matches/submit', 'POST', facts))));
   for (const response of repeated) assert.equal((await response.json()).result.id, first.result.id);
   assert.equal(await matches.getPlayerResultCount(principal.current().id), 1);
@@ -232,7 +236,7 @@ test('public match history flags exclude missing, rejected, wrong-owner and unat
   assert.equal((await api.fetch(req(`${route}/matches/${item.id}/replay`))).status, 404);
   const attached = await store.submitBoundMatch(owner, season, facts);
   const missing = await matches.submitResult(owner, season, { ...facts, replayId: 'urp-' + '0'.repeat(32) });
-  const noReplay = await matches.submitResult(owner, season, { levelNumber: 1, score: 0 });
+  const noReplay = await matches.submitResult(owner, season, { levelNumber: 1, score: 0, won: false });
   principal.change(); const otherSession = await start(); const otherItem = await upload(otherSession);
   const wrongOwner = await matches.submitResult(owner, season, { ...facts, replayId: otherItem.id });
   t.mock.method(identity, 'resolveSession', () => null);
@@ -276,4 +280,18 @@ test('real C# fixture ingests, links to history and round-trips through the trus
     const checked = await require('../dist/src/services/unityReplayVerifier').verifyStoredReplay(item.id);
     assert.equal(checked.verification.reproducibilityStatus, 'matched'); assert.equal(checked.verificationStatus, 'pending');
   }
+});
+
+test('a first match must arrive within the session lifetime and a committed retry remains safe', async t => {
+  const principal = auth(t);
+  const p = principal.current();
+  const first = await start(), second = await start();
+  const fields = { levelNumber: 1, score: 1000, won: false };
+  const a = await upload(first), b = await upload(second);
+  const season = { id: 'season-test' };
+  const firstMatch = await store.submitBoundMatch(p, season, { ...fields, replayId: a.id });
+  const future = Date.parse(second.expiresAt) + 1000;
+  t.mock.method(Date, 'now', () => future);
+  await assert.rejects(store.submitBoundMatch(p, season, { ...fields, replayId: b.id }), { status: 410 });
+  assert.equal((await store.submitBoundMatch(p, season, { ...fields, replayId: a.id })).id, firstMatch.id);
 });

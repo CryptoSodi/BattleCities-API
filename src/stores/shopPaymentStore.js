@@ -16,31 +16,23 @@ async function consumePayment(record, grant) {
     await database.assertMigrationsApplied();
     return database.withTransaction(async () => {
       const pool = database.getPool();
-      const existing = await pool.query(
-        `SELECT signature, quote_id, player_id FROM ${TABLE_NAME}
-         WHERE signature = $1 OR quote_id = $2
-         FOR UPDATE`,
-        [record.signature, record.quoteId],
-      );
-      if (existing.rowCount > 0) {
-        const payment = existing.rows[0];
-        if (payment.player_id !== record.playerId
-          || payment.quote_id !== record.quoteId
-          || payment.signature !== record.signature) {
-          throw new Error('This payment or quote has already been used.');
-        }
-        return { inserted: false, account: await grant(false) };
-      }
-
-      await pool.query(
+      const inserted = await pool.query(
         `INSERT INTO ${TABLE_NAME}
           (signature, quote_id, player_id, wallet_address, item_id, currency,
            amount_atomic, confirmed_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING`,
         [record.signature, record.quoteId, record.playerId, record.walletAddress,
           record.itemId, record.currency, record.amountAtomic, record.confirmedAt],
       );
-      return { inserted: true, account: await grant(true) };
+      if (inserted.rowCount === 1) return { inserted: true, account: await grant(true) };
+      // Use a fresh READ COMMITTED snapshot after waiting for a concurrent grant.
+      const existing = await pool.query(`SELECT 1 FROM ${TABLE_NAME}
+        WHERE signature=$1 AND quote_id=$2 AND player_id=$3 AND wallet_address=$4
+          AND item_id=$5 AND currency=$6 AND amount_atomic=$7`,
+      [record.signature, record.quoteId, record.playerId, record.walletAddress,
+        record.itemId, record.currency, record.amountAtomic]);
+      if (!existing.rowCount) throw new Error('This payment or quote has already been used.');
+      return { inserted: false, account: await grant(false) };
     });
   }
 
@@ -52,7 +44,9 @@ async function consumePayment(record, grant) {
     if (existing) {
       if (existing.playerId !== record.playerId
         || existing.quoteId !== record.quoteId
-        || existing.signature !== record.signature) {
+        || existing.signature !== record.signature
+        || existing.walletAddress !== record.walletAddress || existing.itemId !== record.itemId
+        || existing.currency !== record.currency || String(existing.amountAtomic) !== String(record.amountAtomic)) {
         throw new Error('This payment or quote has already been used.');
       }
       return { inserted: false, account: await grant(false) };

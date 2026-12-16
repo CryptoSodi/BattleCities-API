@@ -31,7 +31,7 @@ export async function POST(request: Request): Promise<Response> {
   }
 
 
-  if (!rateLimiter.allow('swap-verify', player.id)) {
+  if (!await rateLimiter.allow('swap-verify', player.id)) {
     return createJsonResponse(request, { ok: false, error: 'Too many requests' }, 429);
   }
 

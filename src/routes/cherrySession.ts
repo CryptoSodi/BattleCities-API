@@ -12,7 +12,7 @@ export function OPTIONS(request: Request): Response { return createOptionsRespon
 export async function POST(request: Request): Promise<Response> {
   const origin = request.headers.get('origin');
   if (origin !== 'https://cherry.battlecities.com') return reply(request, { error: 'Cherry origin required' }, 403);
-  if (!rateLimiter.allow('cherry-session', request.headers.get('x-forwarded-for') || 'local')) {
+  if (!await rateLimiter.allow('cherry-session', request.headers.get('x-forwarded-for') || 'local')) {
     return reply(request, { error: 'Too many requests' }, 429);
   }
   const header = request.headers.get('authorization') || '';
@@ -32,7 +32,7 @@ export async function POST(request: Request): Promise<Response> {
   return reply(request, {
     authenticated: true,
     sessionToken: session.id,
-    player: { ...players.toPublicPlayer(player), walletAddress: session.walletAddress },
+    player: { ...await players.toPublicPlayer(player), walletAddress: session.walletAddress },
   }, 201);
 }
 

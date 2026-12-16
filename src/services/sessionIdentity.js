@@ -31,7 +31,7 @@ function createClearedSessionCookie(origin = null) {
 }
 
 function getCookieSecurityAttributes(origin) {
-  if (process.env.NODE_ENV !== 'production') {
+  if (!require('../config/storageConfig').isProductionRuntime()) {
     return ['SameSite=Lax'];
   }
 
@@ -76,7 +76,7 @@ function parseCookies(cookieHeader) {
 
     const name = part.slice(0, separatorIndex).trim();
     const value = part.slice(separatorIndex + 1).trim();
-    cookies[name] = decodeURIComponent(value);
+    try { cookies[name] = decodeURIComponent(value); } catch { return {}; }
   });
 
   return cookies;

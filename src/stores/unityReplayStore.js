@@ -5,6 +5,7 @@ const database = require('../database');
 const storage = require('../config/storageConfig');
 const format = require('../services/unityReplayFormat');
 const { ReplayError } = format;
+const ranked = require('./rankedStartStore');
 const TABLE = 'battlecity_unity_replay_sessions';
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 let localQueue = Promise.resolve();
@@ -35,7 +36,7 @@ function toSession(session) {
   if (!session) return null;
   return { id: session.id, playerId: session.playerId, seed: session.seed, simulationVersion: session.simulationVersion, buildVersion: session.buildVersion,
     levelNumber: session.levelNumber, levelHash: session.levelHash, configHash: session.configHash, tickRate: session.tickRate,
-    mode: session.mode, issuedAt: session.issuedAt, expiresAt: session.expiresAt, replayId: session.replayId,
+    rankedStart: session.rankedStart === true, ...(session.rankedStart ? { rankedRulesVersion: 2 } : {}), ...(session.previousSessionId ? { previousSessionId: session.previousSessionId } : {}), mode: session.mode, issuedAt: session.issuedAt, expiresAt: session.expiresAt, replayId: session.replayId,
     status: session.replayId ? 'submitted' : Date.parse(session.expiresAt) <= Date.now() ? 'expired' : 'active',
     verificationStatus: session.record?.verificationStatus || 'pending' };
 }
@@ -44,16 +45,28 @@ function toSummary(record) {
   const { replay, playerId, ...summary } = record;
   return summary;
 }
-async function createSession(playerId, input, magicBlock = false) {
-  assertPlayer(playerId); const settings = { ...format.validateSessionInput(input), magicBlock };
+async function createSession(playerId, input, magicBlock = false, wallet = null) {
+  assertPlayer(playerId);
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ReplayError(400, 'Invalid replay session');
+  const { fuelRequestId, previousSessionId, ...content } = input;
+  const continuation = previousSessionId !== undefined;
+  if (continuation && (fuelRequestId !== undefined || !isSessionId(previousSessionId)))
+    throw new ReplayError(400, 'Invalid campaign start');
+  const rankedStart = continuation || fuelRequestId !== undefined;
+  const settings = { ...format.validateSessionInput(content), magicBlock, rankedStart, ...(continuation ? { previousSessionId } : {}) };
+  if (rankedStart && !storage.hasDatabaseConfig()) throw new ReplayError(503, 'Ranked starts unavailable');
   let seed = 0; while (seed === 0) seed = crypto.randomBytes(4).readUInt32LE();
   const issuedAt = Date.now();
   const session = { id: `urs-${crypto.randomBytes(16).toString('hex')}`, playerId, seed, ...settings,
     issuedAt: new Date(issuedAt).toISOString(), expiresAt: new Date(issuedAt + SESSION_TTL_MS).toISOString(), replayId: null, record: null, matchResultId: null };
   if (storage.hasDatabaseConfig()) {
     await database.assertMigrationsApplied();
-    await database.getPool().query(`INSERT INTO ${TABLE} (id, player_id, seed, settings_json, issued_at, expires_at)
-      VALUES ($1,$2,$3,$4::jsonb,$5,$6)`, [session.id, playerId, seed, JSON.stringify(settings), session.issuedAt, session.expiresAt]);
+    return database.withTransaction(async () => {
+      await database.getPool().query(`INSERT INTO ${TABLE} (id, player_id, seed, settings_json, issued_at, expires_at)
+        VALUES ($1,$2,$3,$4::jsonb,$5,$6)`, [session.id, playerId, seed, JSON.stringify(settings), session.issuedAt, session.expiresAt]);
+      const prior = continuation ? await ranked.continueRun(session, wallet) : rankedStart && await ranked.bindStart(session, fuelRequestId, wallet);
+      return toSession(prior ? fromRow(prior) : session);
+    });
   } else await localMutation(async (state) => { state.sessions[session.id] = session; });
   return toSession(session);
 }
@@ -100,13 +113,15 @@ async function submitReplay(playerId, sessionId, replay) {
       return { item: toSummary(session.record), session: toSession(session), duplicate: true };
     }
     if (Date.parse(session.expiresAt) <= Date.now()) throw new ReplayError(410, 'Replay session expired');
-    if (replay.durationTicks > Math.floor((Date.now() - Date.parse(session.issuedAt)) * 60 / 1000) + 900) throw new ReplayError(409, 'Replay duration exceeds issued session time');
+    if (replay.durationTicks > Math.floor((Date.now() - Date.parse(session.issuedAt)) * 60 / 1000) + (session.rankedStart ? 2 : 900)) throw new ReplayError(409, 'Replay duration exceeds issued session time');
+    if (session.rankedStart) await ranked.checkContent(db, session, replay);
     const debugUsed = replay.debugUsed || replay.inputs.some((frame) => !frame.enemyFire);
     const record = { id: `urp-${crypto.randomBytes(16).toString('hex')}`, playerId, sessionId, payloadHash: hash,
       createdAt: new Date().toISOString(), levelNumber: replay.levelNumber, mode: replay.mode, durationTicks: replay.durationTicks,
       validationStatus: 'pending', verificationStatus: 'pending', claimedResult: replay.claimedResult,
       completion: replay.completion, debugUsed,
       rewardCandidate: !session.magicBlock && !replay.events.some(e => e.kind === 'magicpickup') && replay.mode === 'single' && replay.completion === 'completed' && !debugUsed && (replay.claimedResult.won || replay.claimedResult.lost),
+      rankedStart: session.rankedStart === true,
       competitiveApproval: 'review_required',
       verification: { method: 'none', reproducibilityStatus: 'pending', checkedAt: null, reason: null }, replay };
     if (db) await db.query(`INSERT INTO battlecity_replays
@@ -150,10 +165,21 @@ async function submitBoundMatch(player, season, facts) {
   if (!record.rewardCandidate || record.validationStatus === 'rejected') throw new ReplayError(400, 'Recording is not a completed competitive single-player match');
   if (facts.levelNumber !== record.levelNumber || facts.score !== record.claimedResult.score || facts.won !== record.claimedResult.won || facts.mode && facts.mode !== 'single') throw new ReplayError(409, 'Match claims differ from replay evidence');
   return mutateSession(record.sessionId, player.id, async (session, db) => {
+    if (session.rankedStart) {
+      const start = await db.query('SELECT wallet_address FROM battlecity_ranked_starts WHERE session_id=$1', [session.id]);
+      if (start.rows[0]?.wallet_address !== player.walletAddress) throw new ReplayError(409, 'Match wallet changed');
+    }
     if (!session.record.rewardCandidate || session.record.validationStatus === 'rejected') throw new ReplayError(409, 'Replay was rejected before match submission');
     const matches = require('./matchResultStore');
     if (session.matchResultId) return matches.readResult(session.matchResultId, player.id);
-    const result = await matches.submitResult(player, season, { ...facts, replayId: record.id });
+    if (Date.parse(session.expiresAt) <= Date.now()) throw new ReplayError(410, 'Replay session expired');
+    if (session.replayId !== record.id || session.record.payloadHash !== record.payloadHash ||
+        session.record.verification.reproducibilityStatus === 'unsupported') throw new ReplayError(409, 'Unsupported evidence');
+    const result = await matches.submitResult(player, season, {
+      levelNumber: record.levelNumber, score: record.claimedResult.score, won: record.claimedResult.won,
+      replayId: record.id, rankedStart: session.rankedStart === true,
+    });
+    if (session.rankedStart) await db.query('INSERT INTO battlecity_ranked_jobs (session_id) VALUES ($1)', [session.id]);
     session.matchResultId = result.id; return result;
   });
 }
@@ -161,7 +187,7 @@ async function submitBoundMatch(player, season, facts) {
 // events proves reproducibility, not fair play; it never accepts a match/prize.
 async function recordReproduction(id, evidence) {
   const record = await readReplayAdmin(id); if (!record) throw new ReplayError(404, 'Replay not found');
-  if (evidence?.payloadHash !== record.payloadHash || evidence.simulationVersion !== record.replay.simulationVersion) throw new ReplayError(409, 'Verifier evidence does not match stored recording');
+  if (format.payloadHash(record.replay) !== record.payloadHash || evidence?.payloadHash !== record.payloadHash || evidence.simulationVersion !== record.replay.simulationVersion) throw new ReplayError(409, 'Verifier evidence does not match stored recording');
   if (!['matched', 'diverged', 'unsupported', 'error'].includes(evidence.status)) throw new ReplayError(400, 'Invalid reproduction outcome');
   if (evidence.status === 'matched') {
     format.validateClaim(evidence.result);

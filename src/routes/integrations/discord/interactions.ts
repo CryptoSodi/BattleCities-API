@@ -103,7 +103,7 @@ function isValidDiscordSignature(
   timestamp: string,
   rawBody: string,
 ): boolean {
-  if (!/^[0-9a-f]{128}$/i.test(signatureHex) || timestamp === '') {
+  if (!/^[0-9a-f]{128}$/i.test(signatureHex) || !/^\d{10}$/.test(timestamp) || Math.abs(Date.now() - Number(timestamp) * 1000) > 300000) {
     return false;
   }
 

@@ -12,7 +12,7 @@ export async function POST(request: Request): Promise<Response> {
   const player = await resolveSessionPlayer(request);
   if (!player) return json({ error: 'Authentication required.' }, 401);
   const session = new URL(request.url).pathname.endsWith('/session');
-  if (!rate.allow(session ? 'magic-session' : 'magic-drop', player.id)) return json({ error: 'Rate limit exceeded.' }, 429);
+  if (!await rate.allow(session ? 'magic-session' : 'magic-drop', player.id)) return json({ error: 'Rate limit exceeded.' }, 429);
   try {
     const body = await format.readBoundedJson(request, 4096);
     if (session) return json(service.createSession(player.id, body), 201);

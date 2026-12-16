@@ -1,7 +1,7 @@
 const { AsyncLocalStorage } = require('async_hooks');
 const storageConfig = require('./config/storageConfig');
 
-const REQUIRED_MIGRATION = '037_shop_purchase_recovery';
+const REQUIRED_MIGRATION = '040_ranked_campaign';
 const transactionStorage = new AsyncLocalStorage();
 
 let pool = null;
@@ -23,7 +23,7 @@ function createPool() {
     ssl: resolveSslConfig(),
   });
   createdPool.on('error', (error) => {
-    console.error('[battlecities-api] idle database client failed', error);
+    console.error('[battlecities-api] idle database client failed');
   });
   return createdPool;
 }
@@ -71,7 +71,7 @@ async function withTransaction(operation) {
     try {
       await client.query('ROLLBACK');
     } catch (rollbackError) {
-      console.error('[battlecities-api] database rollback failed', rollbackError);
+      console.error('[battlecities-api] database rollback failed');
     }
     throw error;
   } finally {

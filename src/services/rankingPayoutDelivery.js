@@ -55,6 +55,11 @@ async function deliver(id, connection = null) {
   let payout = await store.getPayout(id);
   if (!payout || payout.status === 'wallet_required') throw new Error('Payout has no destination wallet.');
   if (payout.status === 'paid') return payout;
+  const period = await store.getPeriod(payout.periodId);
+  if (!period?.closedAt || await require('./competitions').snapshotNeedsReview(period) ||
+      (period.scope === 'gaming' && process.env.BATTLECITY_RANKED_STARTS_ENABLED !== '1')) {
+    throw new Error('Ranking snapshot requires reconciliation.');
+  }
   if (payout.delivery) {
     const status = await deliveryState(connection, payout.delivery);
     if (status === 'paid') return store.finishPayout(id, payout.delivery.signature);

@@ -126,7 +126,7 @@ test('account GET cannot overwrite a concurrent debit and partial PUT preserves 
   assert.equal(saved.fuelBalance, 2); assert.equal(saved.loadout['active-one'], 'shield'); assert.equal(saved.inventory.shield, 2);
 });
 
-test('saved matches monotonically persist personal highscores and pending wallet cycle scores without prize approval', async () => {
+test('pending matches preserve legacy values without changing rankings, progression or high scores', async () => {
   const wallet = require('@solana/web3.js').Keypair.generate().publicKey.toBase58();
   const player = await players.findOrCreateWalletPlayer(wallet);
   await players.mergeHighscores(player.id, 100, 350);
@@ -141,12 +141,28 @@ test('saved matches monotonically persist personal highscores and pending wallet
   }));
   assert.ok(results.every(r => r.validationStatus === 'pending' && r.prizeReview === undefined));
   const saved = await players.readPlayer(player.id);
-  assert.equal(saved.highscorePrimary, 2500); assert.equal(saved.highscoreSecondary, 350);
+  assert.equal(saved.highscorePrimary, 100); assert.equal(saved.highscoreSecondary, 350);
   const cycle = competitions.cycleAt();
   const board = await competitions.board(cycle);
-  assert.equal(board.find(row => row.playerId === player.id).matches, scores.length);
+  assert.deepEqual(board, []);
+  assert.equal((await players.toPublicPlayer(saved)).highscorePrimary, 0);
   assert.deepEqual(await competitions.board(cycle, true), []);
   assert.deepEqual(await matches.getLeaderboard(season.id), []);
   await competitionStore.grantPass(player.id, season, 'test-pass-signature', new Date().toISOString());
-  assert.equal((await matches.getLeaderboard(season.id))[0].matches, scores.length);
+  assert.deepEqual(await matches.getLeaderboard(season.id), []);
+});
+
+test('unsupported match and client score updates leave no rank or history', async () => {
+  const { player, cookie } = await guest();
+  const facts = { mode: 'single', levelNumber: 99, score: 1000000, won: true };
+  assert.equal((await call('matches/submit', 'POST', facts, cookie)).status, 400);
+  assert.equal((await call('player', 'PUT', { highscorePrimary: 999999999, highscoreSecondary: 888888888 }, cookie)).status, 403);
+  assert.equal((await players.readPlayer(player.id)).highscorePrimary, 0);
+  assert.equal((await players.readPlayer(player.id)).highscoreSecondary, 0);
+  assert.equal((await matches.getPlayerResultCount(player.id)), 0);
+  const legacy = await (await call('matches/submit', 'POST', { ...facts, levelNumber: 35 }, cookie)).json();
+  assert.equal(legacy.result.validationStatus, 'unranked');
+  assert.equal(legacy.result.saved, false);
+  assert.equal(legacy.result.gamePoints, 0);
+  assert.equal((await matches.getPlayerResultCount(player.id)), 0);
 });

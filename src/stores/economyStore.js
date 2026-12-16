@@ -318,12 +318,13 @@ async function consumePowerupForPlayer(
   expectedPowerupType,
   requestId,
   matchId = null,
+  rankedUse = null,
 ) {
   if (!isValidPlayer(player)) {
     throw new Error('Invalid player');
   }
 
-  const powerupType = ACTIVE_POWERUP_TYPES[itemId];
+  const powerupType = Object.hasOwn(ACTIVE_POWERUP_TYPES, itemId) ? ACTIVE_POWERUP_TYPES[itemId] : undefined;
   if (powerupType === undefined || powerupType !== expectedPowerupType) {
     return { ok: false, statusText: 'INVALID POWERUP' };
   }
@@ -336,66 +337,104 @@ async function consumePowerupForPlayer(
   if (matchId !== null && (typeof matchId !== 'string' || !/^[a-z0-9:_-]{8,128}$/i.test(matchId)))
     return { ok: false, statusText: 'INVALID MATCH' };
 
-  return withAccountMutation(player, async (account) => {
-    const sourceType = 'powerup-consumption';
-    const previous = await ledgerStore.findEntryBySource(
-      player.id,
-      sourceType,
-      requestId,
-    );
-
-    if (previous !== null) {
-      const samePowerup = previous.currency === `item:${itemId}` && (previous.eventId || null) === matchId;
-      return {
-        ok: samePowerup,
-        statusText: samePowerup ? 'POWERUP APPROVED' : 'REQUEST ALREADY USED',
-        powerupType,
-        idempotent: true,
-        account: toPublicAccount(account),
-      };
-    }
-
-    if ((account.inventory[itemId] || 0) <= 0) {
-      return {
-        ok: false,
-        statusText: 'POWERUP NOT OWNED',
-        powerupType,
-        account: toPublicAccount(account),
-      };
-    }
-
-    account.inventory[itemId] -= 1;
-    if (account.inventory[itemId] <= 0) {
-      account.inventory[itemId] = 0;
-      Object.keys(account.loadout).forEach((slot) => {
-        if (account.loadout[slot] === itemId) {
-          delete account.loadout[slot];
-        }
-      });
-    }
-    account.updatedAt = new Date().toISOString();
-    await writeAccount(account);
-    await ledgerStore.appendEntries({
-      playerId: player.id,
-      walletAddress: player.walletAddress || null,
-      currency: `item:${itemId}`,
-      amount: -1,
-      reason: 'powerup-consumed',
-      sourceType,
-      sourceId: requestId,
-      eventId: matchId,
+  if (rankedUse !== null) {
+    if (matchId !== null || !storageConfig.hasDatabaseConfig() || player.provider !== 'wallet' || !player.walletAddress ||
+        typeof itemId !== 'string' || !/^urs-[a-f0-9]{32}$/.test(rankedUse.sessionId) ||
+        typeof rankedUse.sessionId !== 'string' || !Number.isInteger(rankedUse.tick) || rankedUse.tick < 1 ||
+        rankedUse.tick > 108000 || !Number.isInteger(rankedUse.slot) || rankedUse.slot < 0 || rankedUse.slot > 3 ||
+        !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(requestId))
+      return { ok: false, statusText: 'INVALID RANKED USE' };
+    const { sessionId, tick, slot } = rankedUse;
+    matchId = rankedEventId(sessionId, tick, slot);
+    return database.withTransaction(async () => {
+      const db = database.getPool();
+      const { rows: [active] } = await db.query(`SELECT s.id FROM battlecity_unity_replay_sessions s
+        JOIN battlecity_ranked_starts b ON b.session_id=s.id
+        JOIN battlecity_ranked_content c ON c.id=b.content_id AND c.enabled
+        WHERE s.id=$1 AND s.player_id=$2 AND b.wallet_address=$3 AND s.replay_id IS NULL
+          AND s.expires_at>now() AND $4 <= floor(extract(epoch FROM now()-s.issued_at)*60)+2
+        FOR UPDATE OF s`, [sessionId, player.id, player.walletAddress, tick]);
+      if (!active) return { ok: false, status: 409, statusText: 'RANKED SESSION UNAVAILABLE' };
+      return consume();
     });
+  }
+  return consume();
 
-    return {
-      ok: true,
-      statusText: 'POWERUP APPROVED',
-      powerupType,
-      consumed: true,
-      remaining: account.inventory[itemId],
-      account: toPublicAccount(account),
-    };
-  });
+  function consume() {
+    return withAccountMutation(player, async (account) => {
+      const sourceType = 'powerup-consumption';
+      const previous = await ledgerStore.findEntryBySource(
+        player.id,
+        sourceType,
+        requestId,
+      );
+
+      if (previous !== null) {
+        const samePowerup = previous.currency === `item:${itemId}` && (previous.eventId || null) === matchId;
+        return {
+          ok: samePowerup,
+          ...(samePowerup && rankedUse ? { rankedUse, requestId } : {}),
+          statusText: samePowerup ? 'POWERUP APPROVED' : 'REQUEST ALREADY USED',
+          powerupType,
+          idempotent: true,
+          account: toPublicAccount(account),
+        };
+      }
+
+      if (rankedUse) {
+        const { sessionId, tick, slot } = rankedUse;
+        if (account.loadout[['active-one','active-two','active-three','active-four'][slot]] !== itemId)
+          return { ok: false, status: 409, statusText: 'POWERUP NOT EQUIPPED' };
+        const used = await database.getPool().query('SELECT 1 FROM battlecity_ranked_inventory WHERE session_id=$1 AND tick >= $2 LIMIT 1', [sessionId, tick]);
+        if (used.rowCount) return { ok: false, status: 409, statusText: 'RANKED TICK ALREADY USED' };
+      }
+      if ((account.inventory[itemId] || 0) <= 0) {
+        return {
+          ok: false,
+          statusText: 'POWERUP NOT OWNED',
+          powerupType,
+          account: toPublicAccount(account),
+        };
+      }
+
+      account.inventory[itemId] -= 1;
+      if (account.inventory[itemId] <= 0) {
+        account.inventory[itemId] = 0;
+        Object.keys(account.loadout).forEach((slot) => {
+          if (account.loadout[slot] === itemId) {
+            delete account.loadout[slot];
+          }
+        });
+      }
+      account.updatedAt = new Date().toISOString();
+      await writeAccount(account);
+      const [entry] = await ledgerStore.appendEntries({
+        playerId: player.id,
+        walletAddress: player.walletAddress || null,
+        currency: `item:${itemId}`,
+        amount: -1,
+        reason: 'powerup-consumed',
+        sourceType,
+        sourceId: requestId,
+        eventId: matchId,
+      });
+
+      if (rankedUse) await database.getPool().query(`INSERT INTO battlecity_ranked_inventory(session_id,tick,slot,entry_id)
+        VALUES ($1,$2,$3,$4)`, [rankedUse.sessionId, rankedUse.tick, rankedUse.slot, entry.id]);
+      return {
+        ok: true,
+        ...(rankedUse ? { rankedUse, requestId } : {}),
+        statusText: 'POWERUP APPROVED',
+        powerupType,
+        consumed: true,
+        remaining: account.inventory[itemId],
+        account: toPublicAccount(account),
+      };
+    });
+  }
 }
+
+function rankedEventId(sessionId, tick, slot) { return `ranked/${sessionId}/${tick}/${slot}`; }
 
 // A match authority can redeem a freshly consumed item using the unguessable
 // request ID. Serialize with the owner's inventory mutations so competing
@@ -845,6 +884,7 @@ function isValidPlayer(value) {
 }
 
 module.exports = {
+  rankedEventId, ACTIVE_POWERUP_TYPES,
   redeemMultiplayerPowerup,
   refundMultiplayerPowerup,
   creditFuel,

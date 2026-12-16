@@ -42,10 +42,11 @@ export async function POST(request: Request): Promise<Response> {
     body?.powerupType,
     body?.requestId,
     body?.matchId ?? null,
+    body?.rankedUse ?? null,
   );
   const status = result.ok
     ? 200
-    : result.statusText === 'POWERUP NOT OWNED'
+    : result.status === 409 || result.statusText === 'POWERUP NOT OWNED'
     ? 409
     : 400;
   return json(request, result, status);

@@ -26,7 +26,7 @@ const server = http.createServer(async (incoming: any, outgoing: any) => {
     await sendFetchResponse(response, outgoing);
   } catch (error) {
     const status = (error as any)?.status === 413 ? 413 : (error as any)?.status === 400 ? 400 : 500;
-    if (status === 500) console.error('[battlecities-api] request failed', error);
+    if (status === 500) console.error('[battlecities-api] request failed');
     if (!outgoing.headersSent) {
       outgoing.statusCode = status;
       outgoing.setHeader('content-type', 'application/json');
@@ -37,7 +37,7 @@ const server = http.createServer(async (incoming: any, outgoing: any) => {
 });
 
 start().catch((error: unknown) => {
-  console.error('[battlecities-api] startup failed', error);
+  console.error('[battlecities-api] startup failed');
   process.exitCode = 1;
 });
 
@@ -116,13 +116,13 @@ function shutdown(signal: string): void {
   void (async () => {
     server.close(async (error: Error | undefined) => {
       if (error !== undefined) {
-        console.error('[battlecities-api] shutdown failed', error);
+        console.error('[battlecities-api] shutdown failed');
         process.exitCode = 1;
       }
       await database.closePool();
     });
   })().catch((error) => {
-    console.error('[battlecities-api] shutdown failed', error);
+    console.error('[battlecities-api] shutdown failed');
     process.exitCode = 1;
     server.close(() => void database.closePool());
   });

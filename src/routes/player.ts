@@ -36,7 +36,7 @@ export async function GET(request: Request): Promise<Response> {
   return json(request, {
     authenticated: true,
     player: {
-      ...playerStore.toPublicPlayer(player),
+      ...await playerStore.toPublicPlayer(player, rank),
       progression: {
         level: 1 + Math.floor(totalPoints / pointsPerLevel),
         points: totalPoints % pointsPerLevel,
@@ -60,43 +60,7 @@ export async function PUT(request: Request): Promise<Response> {
     return json(request, { authenticated: false }, 401);
   }
 
-  let body: any;
-  try {
-    body = await request.json();
-  } catch {
-    return json(request, { error: 'Invalid JSON' }, 400);
-  }
-
-  if (
-    !isValidHighscore(body?.highscorePrimary) ||
-    !isValidHighscore(body?.highscoreSecondary)
-  ) {
-    return json(request, { error: 'Invalid highscore' }, 400);
-  }
-
-  const player = await playerStore.mergeHighscores(
-    session.playerId,
-    body.highscorePrimary,
-    body.highscoreSecondary,
-  );
-  if (player === null) {
-    return json(request, { error: 'Player not found' }, 404);
-  }
-
-  return json(request, {
-    authenticated: true,
-    player: playerStore.toPublicPlayer(player),
-  });
-}
-
-function isValidHighscore(value: unknown): boolean {
-  return (
-    typeof value === 'number' &&
-    Number.isFinite(value) &&
-    Number.isInteger(value) &&
-    value >= 0 &&
-    value <= 999999999
-  );
+  return json(request, { authenticated: true, error: 'High scores require verified gameplay' }, 403);
 }
 
 function json(request: Request, body: any, status = 200): Response {

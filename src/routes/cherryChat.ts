@@ -21,7 +21,7 @@ export async function POST(request: Request): Promise<Response> {
   const session = match ? await sessions.readSession(match[1]) : null;
   if (!session || session.provider !== 'cherry' || !session.walletAddress)
     return reply({ error: 'Cherry sign-in required' }, 401);
-  if (!rateLimiter.allow('cherry-chat-token', session.playerId))
+  if (!await rateLimiter.allow('cherry-chat-token', session.playerId))
     return reply({ error: 'Too many requests' }, 429);
 
   const appId = process.env.BATTLECITY_CHERRY_CHAT_EMBED_ID || '2c5b3a65-ec5a-48ed-9eb2-fe558afc12d7';

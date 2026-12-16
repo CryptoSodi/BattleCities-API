@@ -34,7 +34,7 @@ export async function GET(request: Request): Promise<Response> {
 
   return json(request, {
     authenticated: true,
-    player: playerStore.toPublicPlayer(player),
+    player: await playerStore.toPublicPlayer(player),
     account: economyStore.toPublicAccount(account),
   });
 }
@@ -86,7 +86,7 @@ export async function PUT(request: Request): Promise<Response> {
 
   return json(request, {
     authenticated: true,
-    player: playerStore.toPublicPlayer(player),
+    player: await playerStore.toPublicPlayer(player),
     account: economyStore.toPublicAccount(account),
   });
 }

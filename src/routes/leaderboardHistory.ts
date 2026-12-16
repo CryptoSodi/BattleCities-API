@@ -18,8 +18,9 @@ export async function GET(request: Request): Promise<Response> {
   if (id) {
     try {
       const period = await competitions.historicalCycle(id);
+      const underReview = await competitions.snapshotNeedsReview(period);
       return createJsonResponse(request, { item: { id: period.id, startsAt: period.startsAt, endsAt: period.endsAt,
-        archived: !!period.closedAt, rows: period.rows || await competitions.board(period),
+        archived: !!period.closedAt, underReview, rows: underReview ? [] : period.rows || await competitions.board(period),
         payouts: (await store.listPayouts({ periodId: id, limit: 100 })).map(competitions.publicPayout) } });
     } catch (error: any) { return createJsonResponse(request, { error: error.message }, 400); }
   }

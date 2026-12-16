@@ -27,9 +27,9 @@ async function ensureCurrent(now = Date.now()) {
   return cycle;
 }
 async function board(period, acceptedOnly = false) {
-  if (period.kind === 'cycle') return matches.getLeaderboardInWindow(null, period.startsAt, period.endsAt, 100, null, acceptedOnly);
+  if (period.kind === 'cycle') return matches.getLeaderboardInWindow(null, period.startsAt, period.endsAt, 100, null);
   if (period.scope === 'trading') return trading.getLeaderboard(period.startsAt, period.endsAt, 100, null, acceptedOnly);
-  return matches.getLeaderboard(period.seasonId, 100, acceptedOnly);
+  return matches.getLeaderboard(period.seasonId, 100);
 }
 function allocations(period, rows) {
   if (!period.policy.enabled || !period.policy.token) return [];
@@ -47,7 +47,7 @@ async function close(period, now = Date.now()) {
   if (period.closedAt) return period;
   if (Date.parse(period.endsAt) + CLOSE_GRACE_MS > now) return period;
   const rows = await board(period);
-  const eligible = await board(period, true);
+  const eligible = period.scope === 'trading' ? await board(period, true) : rows;
   return store.closePeriod(period.id, rows, allocations(period, eligible));
 }
 async function historicalCycle(id, now = Date.now()) {
@@ -72,9 +72,23 @@ async function listCycles(before = Date.now(), limit = 20) {
   for (let i = 0; i < limit && at >= first; i++, at -= INTERVAL_MS) {
     const descriptor = cycleAt(at);
     const saved = await store.getPeriod(descriptor.id);
-    items.push({ ...descriptor, archived: !!saved?.closedAt, payoutEnabled: saved?.policy.enabled || false });
+    items.push({ ...descriptor, archived: !!saved?.closedAt, underReview: archiveHeld(saved),
+      payoutEnabled: !archiveHeld(saved) && !!saved?.policy.enabled && require('./leaderboardRewards').isPayoutWorkerEnabled() });
   }
   return { items, nextBefore: items.length === limit ? items[items.length - 1].startsAt : null };
+}
+function archiveHeld(period) {
+  return !!period?.closedAt && period.scope === 'gaming' && period.standingsVersion !== 1;
+}
+async function snapshotNeedsReview(period) {
+  if (!period?.closedAt || period.scope !== 'gaming') return false;
+  if (archiveHeld(period) || !Array.isArray(period.rows)) return true;
+  // A later withdrawal of approved content or a late decision may change
+  // the eligible board. Never silently reallocate a frozen snapshot.
+  const eligible = await board(period);
+  const keys = ['playerId', 'rank', 'matches', 'totalPoints', 'walletAddress'];
+  return eligible.length !== period.rows.length ||
+    eligible.some((row, i) => keys.some(key => row[key] !== period.rows[i]?.[key]));
 }
 function publicPayout(p) {
   return { id: p.id, periodId: p.periodId, playerId: p.playerId, walletAddress: p.walletAddress,
@@ -107,5 +121,5 @@ function startWorker() {
   run(); const timer = setInterval(run, 30000); timer.unref();
   return () => clearInterval(timer);
 }
-module.exports = { INTERVAL_MS, CLOSE_GRACE_MS, cycleAt, ensureCurrent, board, allocations,
+module.exports = { archiveHeld, snapshotNeedsReview, INTERVAL_MS, CLOSE_GRACE_MS, cycleAt, ensureCurrent, board, allocations,
   close, historicalCycle, listCycles, publicPayout, tick, startWorker };

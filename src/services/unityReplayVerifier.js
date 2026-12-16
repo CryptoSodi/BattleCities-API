@@ -33,10 +33,25 @@ async function verifyStoredReplay(id) {
     return store.recordReproduction(id, { ...evidence, payloadHash: record.payloadHash, simulationVersion: record.replay.simulationVersion });
   } finally { await fs.rm(directory, { recursive: true, force: true }); }
 }
-function runVerifier(verifierPath, inputFile) {
+async function runRanked(packet, digest) {
+  const dll = process.env.BATTLECITY_UNITY_REPLAY_VERIFIER;
+  await require('../config/rankedBundles').verifyFiles(dll, packet.content.buildVersion, digest);
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'battlecities-ranked-'));
+  try {
+    const file = path.join(directory, 'packet.json');
+    await fs.writeFile(file, JSON.stringify(packet), { mode: 0o600, flag: 'wx' });
+    return await runVerifier(dll, file, true);
+  } finally { await fs.rm(directory, { recursive: true, force: true }); }
+}
+
+function runVerifier(verifierPath, inputFile, ranked = false) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.env.BATTLECITY_DOTNET_BINARY || 'dotnet', [verifierPath, inputFile],
-      { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      /^(path|systemroot|temp|tmp|tmpdir|dotnet_root|home|userprofile)$/i.test(key)));
+    env.DOTNET_CLI_TELEMETRY_OPTOUT = '1';
+    const args = ranked ? [verifierPath, '--ranked', inputFile] : [verifierPath, inputFile];
+    const child = spawn(process.env.BATTLECITY_DOTNET_BINARY || 'dotnet', args,
+      { env, cwd: path.dirname(inputFile), shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const chunks = []; let bytes = 0; let settled = false;
     const finish = (error, value) => { if (settled) return; settled = true; clearTimeout(timer); error ? reject(error) : resolve(value); };
     const timer = setTimeout(() => { child.kill(); finish(new Error('Replay verifier exceeded 30 seconds')); }, 30000);
@@ -58,4 +73,4 @@ function runVerifier(verifierPath, inputFile) {
     });
   });
 }
-module.exports = { verifyStoredReplay };
+module.exports = { verifyStoredReplay, runRanked };

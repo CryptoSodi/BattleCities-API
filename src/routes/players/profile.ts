@@ -37,8 +37,8 @@ export async function GET(
 
   const currentSeason = await seasonStore.getCurrentSeason();
   const page = readPage(request);
-  const [allTime, season, recentMatches, totalMatches] = await Promise.all([
-    player.provider === 'guest' ? matchResultStore.getPlayerStats(player.id) : matchResultStore.getPlayerRank(player.id, null),
+  const [allTime, season, recentMatches, totalMatches, stats] = await Promise.all([
+    matchResultStore.getPlayerRank(player.id, null),
     matchResultStore.getPlayerRank(player.id, currentSeason.id),
     matchResultStore.getPlayerResults(
       player.id,
@@ -46,6 +46,7 @@ export async function GET(
       (page - 1) * MATCHES_PER_PAGE,
     ),
     matchResultStore.getPlayerResultCount(player.id),
+    matchResultStore.getPlayerStats(player.id),
   ]);
 
   return createJsonResponse(request, {
@@ -58,8 +59,9 @@ export async function GET(
       joinedAt: player.createdAt,
       lastSeenAt: player.lastSeenAt,
       highscores: {
-        primary: Number(player.highscorePrimary) || 0,
-        secondary: Number(player.highscoreSecondary) || 0,
+        primary: stats.highscore,
+        secondary: 0,
+        source: 'ranked-single',
       },
       stats: {
         allTime: toPublicRank(allTime),

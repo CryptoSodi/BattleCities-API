@@ -15,6 +15,8 @@ export async function POST(request: Request): Promise<Response> {
   const player = await resolvePlayer(request);
   if (player === null) return json(request, { delivered: false, error: 'Wallet login required.' }, 401);
 
+  if (player && !await require('../../services/rateLimiter').allow('drop-claim', player.id))
+    return json(request, { error: 'Too many requests' }, 429);
   let body: any;
   try {
     body = await request.json();
@@ -28,14 +30,15 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const reward = await batcDrops.claim(player, body.claimId);
     return json(request, {
+      status: reward.status,
       delivered: reward.status === 'delivered',
       amount: reward.amount,
       signature: reward.deliverySignature,
-    });
+    }, reward.status === 'review' ? 202 : 200);
   } catch (error: any) {
     return json(request, {
       delivered: false,
-      error: error?.message || 'BATC reward transfer failed.',
+      error: 'BATC reward unavailable.',
     }, 503);
   }
 }

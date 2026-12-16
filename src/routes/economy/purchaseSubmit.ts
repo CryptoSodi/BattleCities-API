@@ -8,7 +8,7 @@ export async function POST(request: Request): Promise<Response> {
   const player = await resolveSessionPlayer(request);
   if (!player) return createJsonResponse(request, { ok: false, statusText: 'NOT LOGGED IN' }, 401);
   if (player.provider !== 'wallet') return createJsonResponse(request, { ok: false, statusText: 'WALLET LOGIN REQUIRED' }, 403);
-  if (!limiter.allow('shop-purchase-submit', player.id)) return createJsonResponse(request, { ok: false, statusText: 'TOO MANY REQUESTS' }, 429);
+  if (!await limiter.allow('shop-purchase-submit', player.id)) return createJsonResponse(request, { ok: false, statusText: 'TOO MANY REQUESTS' }, 429);
   try {
     const body = await request.json();
     // Persist the quote before broadcasting, including for older sign-only clients.

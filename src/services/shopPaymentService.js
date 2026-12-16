@@ -363,7 +363,7 @@ async function verifyPurchase(player, input) {
   const quote = verifyQuoteToken(quoteToken, config.quoteSecret);
   const existing = await shopPaymentStore.readPayment(quote.id);
   if (existing) {
-    if (existing.playerId !== player.id || existing.signature !== signature || quote.playerId !== player.id) throw new Error('Payment already used.');
+    if (quote.walletAddress !== player.walletAddress || existing.playerId !== player.id || existing.signature !== signature || quote.playerId !== player.id) throw new Error('Payment already used.');
     return { ok: true, statusText: 'PURCHASE ALREADY VERIFIED', txHash: signature,
       account: economyStore.toPublicAccount(await economyStore.readAccount(player.id)),
       seasonPass: quote.seasonId ? await competitionStore.getPass(player.id, quote.seasonId) : null };
@@ -603,7 +603,7 @@ async function submitPurchase(player, input, connection = null) {
 }
 
 function verifyPayment(transaction, quote, config) {
-  if (transaction.meta?.err !== null && transaction.meta?.err !== undefined) {
+  if (transaction.meta?.err !== null) {
     throw new Error('Transaction failed on chain.');
   }
   if (!Number.isFinite(transaction.blockTime)) {

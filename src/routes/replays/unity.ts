@@ -8,7 +8,7 @@ export const OPTIONS = createOptionsResponse;
 export async function GET(request: Request): Promise<Response> {
   const player = await resolveSessionPlayer(request);
   if (!player) return createJsonResponse(request, { ok: false, error: 'Not logged in' }, 401);
-  if (!rate.allow('replay-read', player.id)) return createJsonResponse(request, { ok: false, error: 'Too many requests' }, 429);
+  if (!await rate.allow('replay-read', player.id)) return createJsonResponse(request, { ok: false, error: 'Too many requests' }, 429);
   const id = new URL(request.url).searchParams.get('id');
   const statusOnly = new URL(request.url).pathname.endsWith('/status') || new URL(request.url).searchParams.get('__route') === 'replays/unity/status';
   if (id === null) {
@@ -24,12 +24,17 @@ export async function GET(request: Request): Promise<Response> {
   if (!store.isReplayId(id)) return createJsonResponse(request, { ok: false, error: 'Invalid replay ID' }, 400);
   const item = await store.readReplay(id, player.id);
   if (!item) return createJsonResponse(request, { ok: false, error: 'Replay not found' }, 404);
+  if (statusOnly && item.rankedStart) {
+    const ranked = await require('../../stores/rankedStatusStore').readStatus(player, id);
+    if (!ranked) return createJsonResponse(request, { ok: false, error: 'Replay not found' }, 404);
+    return createJsonResponse(request, { ok: true, item: { ...store.toSummary(item), ...ranked } });
+  }
   return createJsonResponse(request, { ok: true, item: statusOnly ? store.toSummary(item) : item });
 }
 export async function POST(request: Request): Promise<Response> {
   const player = await resolveSessionPlayer(request);
   if (!player) return createJsonResponse(request, { ok: false, error: 'Not logged in' }, 401);
-  if (!rate.allow('replay-submit', player.id)) return createJsonResponse(request, { ok: false, error: 'Too many requests' }, 429);
+  if (!await rate.allow('replay-submit', player.id)) return createJsonResponse(request, { ok: false, error: 'Too many requests' }, 429);
   try {
     const body = await format.readBoundedJson(request, format.LIMITS.maxBytes + 16384);
     if (!body || Array.isArray(body) || Object.keys(body).some((key) => !['sessionId', 'replay'].includes(key))) throw new format.ReplayError(400, 'Invalid replay submission fields');

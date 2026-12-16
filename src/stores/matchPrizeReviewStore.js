@@ -42,6 +42,12 @@ async function review(id, decision, reason, reviewerId) {
         if (existing.rows[0].decision !== decision) throw new Error('Match prize review is already final.');
         return { id, decision: existing.rows[0].decision, reviewedAt: new Date(existing.rows[0].reviewed_at).toISOString() };
       }
+      if (decision === 'accepted') {
+        const verified = await db.query(`UPDATE battlecity_match_results m SET game_points=v.points
+          FROM battlecity_verified_runs v WHERE v.review_ready AND v.id=m.id AND m.id=$1 AND m.validation_status='pending'
+          RETURNING m.id`, [id]);
+        if (!verified.rowCount) throw new Error('Independent gameplay verification required.');
+      }
       await db.query(`INSERT INTO battlecity_match_prize_reviews (result_id, decision, reviewer_id, reason)
         VALUES ($1,$2,$3,$4)`, [id, decision, reviewerId, value.reason]);
       await db.query('UPDATE battlecity_match_results SET validation_status = $2 WHERE id = $1', [id, decision]);
@@ -56,6 +62,8 @@ async function review(id, decision, reason, reviewerId) {
       if (row.prizeReview.decision !== decision) throw new Error('Match prize review is already final.');
       return { id, ...row.prizeReview };
     }
+    if (decision === 'accepted' && (row.independentlyVerified !== true || row.validationStatus !== 'pending' ||
+        !Number.isInteger(row.levelNumber) || row.levelNumber < 1 || row.levelNumber > 35)) throw new Error('Independent gameplay verification required.');
     row.validationStatus = decision; row.prizeReview = value;
     const temporary = `${file}.${process.pid}.tmp`;
     await fs.writeFile(temporary, JSON.stringify(row)); await fs.rename(temporary, file);

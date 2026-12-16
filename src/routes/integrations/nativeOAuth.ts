@@ -9,7 +9,7 @@ export async function POST(request: Request): Promise<Response> {
   const player = await resolveSessionPlayer(request);
   if (!player) return createJsonResponse(request, { error: 'Authentication required' }, 401);
   if (player.provider !== 'wallet') return createJsonResponse(request, { error: 'Wallet login required' }, 403);
-  if (!limiter.allow('native-oauth-start', player.id)) return createJsonResponse(request, { error: 'Too many requests' }, 429);
+  if (!await limiter.allow('native-oauth-start', player.id)) return createJsonResponse(request, { error: 'Too many requests' }, 429);
   try {
     const body = await request.json();
     const provider = new URL(request.url).pathname.includes('/x/') ? 'x' : 'discord';

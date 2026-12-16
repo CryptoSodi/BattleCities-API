@@ -19,5 +19,8 @@ export async function POST(request: Request): Promise<Response> {
     return createJsonResponse(request, { ok: false, requestId, fuelConsumed: 0, error: 'Player session changed' }, 409);
   }
   const { status, ...result } = await economy.consumeFuelForPlayer(player, body?.requestId, body?.tankTier);
+  if (result.ok && body.rankedBuild !== undefined) {
+    result.rankedOffer = await require('../../stores/rankedStartStore').offer(player, body);
+  }
   return createJsonResponse(request, result, status);
 }

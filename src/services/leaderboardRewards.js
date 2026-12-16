@@ -24,7 +24,7 @@ async function getLiveBoard(playerId = null) {
     enabled: isPayoutWorkerEnabled() && period.policy.enabled && !!period.policy.token,
     cycleId: period.id,
     currency: 'SKR',
-    payoutEligibility: 'admin_reviewed_results_only',
+    payoutEligibility: 'independently_verified_and_admin_reviewed',
     intervalStartedAt: new Date(periodStart).toISOString(),
     nextRewardAt: new Date(periodEnd).toISOString(),
     rewardIntervalMinutes: REWARD_INTERVAL_MINUTES,
@@ -35,7 +35,8 @@ async function getLiveBoard(playerId = null) {
 }
 
 function isPayoutWorkerEnabled() {
-  return process.env.BATTLECITY_LEADERBOARD_REWARDS_ENABLED === '1'
+  return process.env.BATTLECITY_RANKED_STARTS_ENABLED === '1'
+    && process.env.BATTLECITY_LEADERBOARD_REWARDS_ENABLED === '1'
     && process.env.BATTLECITY_COMPETITIONS_WORKER_ENABLED === '1';
 }
 

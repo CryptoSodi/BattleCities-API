@@ -47,7 +47,7 @@ export async function POST(request: Request): Promise<Response> {
     const currentId = sessionIdentity.resolveSession(request.headers.get('cookie') || '');
     const current = currentId ? await sessionStore.readSession(currentId) : null;
     if (current !== null) return json(request, sessionStore.toPublicSession(current));
-    if (!rateLimiter.allow('session-create', request.headers.get('x-forwarded-for') || 'local')) {
+    if (!await rateLimiter.allow('session-create', request.headers.get('x-forwarded-for') || 'local')) {
       return json(request, { error: 'Too many requests' }, 429);
     }
     const guest = await sessionStore.createGuestSession();
@@ -99,7 +99,7 @@ export async function PUT(request: Request): Promise<Response> {
     return json(request, { error: 'Invalid wallet address' }, 400);
   }
 
-  if (!rateLimiter.allow('wallet-challenge', request.headers.get('x-forwarded-for') || 'local')) {
+  if (!await rateLimiter.allow('wallet-challenge', request.headers.get('x-forwarded-for') || 'local')) {
     return json(request, { error: 'Too many requests' }, 429);
   }
   const challenge = body?.method === 'siws'

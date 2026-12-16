@@ -8,7 +8,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!player) return createJsonResponse(request, { error: 'Authentication required' }, 401);
   if (player.provider !== 'wallet') return createJsonResponse(request, { error: 'Wallet login required' }, 403);
   const execute = new URL(request.url).pathname.endsWith('/execute');
-  if (!limiter.allow(execute ? 'skr-swap-execute' : 'skr-swap-quote', player.id)) return createJsonResponse(request, { error: 'Too many requests' }, 429);
+  if (!await limiter.allow(execute ? 'skr-swap-execute' : 'skr-swap-quote', player.id)) return createJsonResponse(request, { error: 'Too many requests' }, 429);
   try {
     const body = await request.json();
     const result = execute ? await swaps.execute(player, body) : { ok: true, ...await swaps.quote(player, body) };

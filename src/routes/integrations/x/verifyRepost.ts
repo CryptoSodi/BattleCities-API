@@ -13,6 +13,8 @@ export function OPTIONS(request: Request): Response {
 export async function POST(request: Request): Promise<Response> {
   const player = await resolveSessionPlayer(request);
   if (player === null) return createJsonResponse(request, { authenticated: false }, 401);
+  if (!await require('../../../services/rateLimiter').allow('social-check', player.id))
+    return createJsonResponse(request, { error: 'Too many requests' }, 429);
   const account = await xConnectionStore.readLinkedAccount(player.id);
   const state = await xConnectionStore.readConnection(player.id);
   const task = await repostTasks.activeForPlayer(player.id);
@@ -30,7 +32,7 @@ export async function POST(request: Request): Promise<Response> {
       rewardGranted: claim.granted === true,
     });
   } catch (error) {
-    console.warn('[battlecities-api] X repost verification failed', error);
+    console.warn('[battlecities-api] X repost verification failed');
     return createJsonResponse(request, { ok: false, error: 'Could not verify X repost.' }, 502);
   }
 }

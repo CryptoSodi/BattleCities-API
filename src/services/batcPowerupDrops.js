@@ -39,8 +39,12 @@ async function roll(player, requestId, levelNumber, powerupRosterVersion = 0) {
   if (player?.provider !== 'wallet' || !player.walletAddress) {
     return { dropType: regularType, reward: null };
   }
+  if (process.env.BATTLECITY_VERIFIED_DROPS_ENABLED !== '1' ||
+      typeof requestId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(requestId) ||
+      !Number.isInteger(levelNumber) || levelNumber < 1 || levelNumber > 35) {
+    return { dropType: regularType, reward: null };
+  }
   assertConfigured(config);
-  if (!isSafeRequestId(requestId)) throw new Error('Invalid drop request id.');
 
   const rollValue = crypto.randomInt(10000);
   let amount = 0;
@@ -52,7 +56,7 @@ async function roll(player, requestId, levelNumber, powerupRosterVersion = 0) {
     requestId,
     playerId: player.id,
     walletAddress: player.walletAddress,
-    levelNumber: normalizeLevel(levelNumber),
+    levelNumber,
     amount,
     expiresAt: new Date(Date.now() + config.claimTtlMinutes * 60 * 1000).toISOString(),
     maxRollsPerDay: config.maxRollsPerDay,
@@ -60,18 +64,18 @@ async function roll(player, requestId, levelNumber, powerupRosterVersion = 0) {
     maxGlobalBatcPerDay: config.maxGlobalBatcPerDay,
   });
   return {
-    dropType: reward.amount === 200
+    dropType: reward?.amount === 200
       ? 'batc200'
-      : reward.amount === 100
+      : reward?.amount === 100
         ? 'batc100'
         : regularType,
-    reward: reward.amount > 0 ? reward : null,
+    reward: reward?.amount > 0 ? reward : null,
   };
 }
 
 async function claim(player, claimId) {
   const config = readConfig();
-  assertConfigured(config);
+  if (!storageConfig.hasDatabaseConfig()) throw new Error('PostgreSQL required');
   const reward = await dropStore.findById(claimId);
   if (!reward || reward.playerId !== player?.id || reward.walletAddress !== player?.walletAddress) {
     throw new Error('BATC drop claim was not found.');
@@ -79,50 +83,35 @@ async function claim(player, claimId) {
   if (reward.amount !== 100 && reward.amount !== 200) {
     throw new Error('This drop has no BATC reward.');
   }
-  if (
-    reward.status !== 'delivered' &&
-    reward.claimedAt === null &&
-    Date.parse(reward.expiresAt) <= Date.now()
-  ) {
-    throw new Error('BATC drop claim expired.');
-  }
   if (reward.status === 'delivered') return reward;
+  if (!config.enabled || process.env.BATTLECITY_VERIFIED_DROPS_ENABLED !== '1' ||
+      !await dropStore.collected(reward.id)) return { status: 'review', amount: reward.amount };
+  assertConfigured(config);
 
   const connection = new Connection(config.rpcUrl, 'confirmed');
-  let current = reward;
-  if (current.deliverySignature && current.deliveryRawTransaction) {
-    const existing = await resolveExistingDelivery(connection, current);
-    if (existing === 'delivered') {
-      return dropStore.markDelivered(current.id, current.deliverySignature);
-    }
-    if (existing === 'retry') return broadcastPrepared(connection, current);
-    const prepared = await createPreparedDelivery(connection, current, config);
-    current = await dropStore.replaceDelivery(
-      current.id,
-      current.deliverySignature,
-      prepared,
-    );
-    return broadcastPrepared(connection, current);
+  if (reward.deliverySignature) {
+    const existing = await resolveExistingDelivery(connection, reward);
+    if (existing === 'delivered') return dropStore.markDelivered(reward.id, reward.deliverySignature);
+    if (existing === 'retry') return broadcastPrepared(connection, reward);
+    return { status: 'review', amount: reward.amount };
   }
-
-  const prepared = await createPreparedDelivery(connection, current, config);
-  current = await dropStore.prepareDelivery(current.id, prepared);
+  if (reward.claimedAt || reward.deliveryRawTransaction || Date.parse(reward.expiresAt) <= Date.now()) {
+    return { status: 'review', amount: reward.amount };
+  }
+  const prepared = await createPreparedDelivery(connection, reward, config);
+  const current = await dropStore.prepareDelivery(reward.id, prepared);
+  if (current.status === 'delivered') return current;
+  if (current.deliverySignature !== prepared.signature) return { status: 'review', amount: reward.amount };
   return broadcastPrepared(connection, current);
 }
 
+// Never sign a replacement for an ambiguous transfer. Only retry persisted bytes.
 async function resolveExistingDelivery(connection, reward) {
-  const response = await connection.getSignatureStatuses(
-    [reward.deliverySignature],
-    { searchTransactionHistory: true },
-  );
+  const response = await connection.getSignatureStatuses([reward.deliverySignature], { searchTransactionHistory: true });
   const status = response.value[0];
-  if (status && !status.err && CONFIRMED_STATUSES.has(status.confirmationStatus)) {
-    return 'delivered';
-  }
-  const height = await connection.getBlockHeight('confirmed');
-  return !status?.err && height <= Number(reward.deliveryLastValidBlockHeight)
-    ? 'retry'
-    : 'replace';
+  if (status && !status.err && CONFIRMED_STATUSES.has(status.confirmationStatus)) return 'delivered';
+  if (status || !reward.deliveryRawTransaction || !reward.deliveryBlockhash) return 'review';
+  return await connection.getBlockHeight('finalized') <= Number(reward.deliveryLastValidBlockHeight) ? 'retry' : 'review';
 }
 
 async function createPreparedDelivery(connection, reward, config) {
@@ -227,7 +216,7 @@ async function broadcastPrepared(connection, reward) {
     await dropStore.markFailed(
       reward.id,
       reward.deliverySignature,
-      cleanError(error),
+      'Unconfirmed transfer. Reconcile the saved transaction.',
     );
     throw error;
   }
@@ -308,19 +297,4 @@ function boundedInteger(value, fallback, min, max) {
   return Number.isInteger(parsed) && parsed >= min && parsed <= max ? parsed : fallback;
 }
 
-function normalizeLevel(value) {
-  const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 999 ? parsed : 1;
-}
-
-function isSafeRequestId(value) {
-  return typeof value === 'string' && /^[a-zA-Z0-9-]{16,100}$/.test(value);
-}
-
-function cleanError(error) {
-  return String(error?.message || error || 'BATC reward transfer failed')
-    .replace(/[\r\n]+/g, ' ')
-    .slice(0, 1000);
-}
-
-module.exports = { claim, readConfig, roll };
+module.exports = { resolveExistingDelivery, claim, readConfig, roll };

@@ -273,7 +273,14 @@ async function updatePlayer(player) {
   const destination = getPlayerPath(updated.id);
   const temporary = `${destination}.${crypto.randomUUID()}.tmp`;
   await fs.writeFile(temporary, JSON.stringify(updated), 'utf8');
-  await fs.rename(temporary, destination);
+  // Windows can briefly deny replacement while another reader closes its handle.
+  for (let attempt = 0; ; attempt++) {
+    try { await fs.rename(temporary, destination); break; }
+    catch (error) {
+      if (process.platform !== 'win32' || error.code !== 'EPERM' || attempt >= 4) throw error;
+      await new Promise(resolve => setTimeout(resolve, 10 * (attempt + 1)));
+    }
+  }
   return updated;
 }
 
@@ -332,14 +339,16 @@ async function mergeHighscoresImpl(id, primary, secondary) {
   });
 }
 
-function toPublicPlayer(player) {
+async function toPublicPlayer(player, stats = null) {
+  stats ||= await require('./matchResultStore').getPlayerStats(player.id);
   return {
     id: player.id,
     provider: player.provider,
     displayName: player.displayName,
     walletAddress: player.walletAddress,
-    highscorePrimary: normalizeHighscore(player.highscorePrimary),
-    highscoreSecondary: normalizeHighscore(player.highscoreSecondary),
+    highscorePrimary: stats.highscore,
+    highscoreSecondary: 0,
+    highscoreSource: 'ranked-single',
     createdAt: player.createdAt,
     lastSeenAt: player.lastSeenAt,
   };

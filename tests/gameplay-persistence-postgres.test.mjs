@@ -37,7 +37,7 @@ test('PostgreSQL fuel debit and receipt are atomic across retries, simultaneous 
     assert.equal((await economy.readAccount(player.id)).fuelBalance, 2);
     const season = await seasons.getCurrentSeason();
     await Promise.all([2500, 500, 1000].map(score => matches.submitResult(player, season, { score, levelNumber: 1, won: false })));
-    assert.equal((await players.readPlayer(player.id)).highscorePrimary, 2500);
+    assert.equal((await players.readPlayer(player.id)).highscorePrimary, 0);
   } finally {
     if (player) {
       for (const table of ['battlecity_match_results', 'battlecity_ledger_entries', 'battlecity_economy_accounts']) await database.getPool().query(`DELETE FROM ${table} WHERE player_id=$1`, [player.id]);

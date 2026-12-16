@@ -29,7 +29,7 @@ export async function POST(request: Request): Promise<Response> {
   const cookieHeader = request.headers.get('cookie') || '';
   const existingVisitorId = presenceIdentity.resolveVisitorId(cookieHeader);
   const rateLimitKey = existingVisitorId || getRequestAddress(request);
-  if (!rateLimiter.allow('presence-heartbeat', rateLimitKey)) {
+  if (!await rateLimiter.allow('presence-heartbeat', rateLimitKey)) {
     return createJsonResponse(
       request,
       { ok: false, error: 'Too many requests' },

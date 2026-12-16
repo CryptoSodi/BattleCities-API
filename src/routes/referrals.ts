@@ -24,7 +24,7 @@ export async function GET(request: Request): Promise<Response> {
 export async function POST(request: Request): Promise<Response> {
   const player = await currentPlayer(request);
   if (!player) return createJsonResponse(request, { ok: false, statusText: 'SIGN IN TO USE REFERRALS' }, 401);
-  if (!limiter.allow('referrals', player.id)) return createJsonResponse(request, { ok: false, statusText: 'TOO MANY REQUESTS' }, 429);
+  if (!await limiter.allow('referrals', player.id)) return createJsonResponse(request, { ok: false, statusText: 'TOO MANY REQUESTS' }, 429);
   let body: any;
   try { body = await request.json(); } catch { return createJsonResponse(request, { ok: false, statusText: 'INVALID REQUEST' }, 400); }
   if (body?.expectedPlayerId !== player.id) return createJsonResponse(request, { ok: false, statusText: 'PLAYER SESSION CHANGED' }, 409);

@@ -3,22 +3,22 @@ const path = require('path');
 const crypto = require('crypto');
 const storageConfig = require('../config/storageConfig');
 const database = require('../database');
+const { ReplayError } = require('../services/unityReplayFormat');
 
-// Server-owned match results (see the plan's "Matches/Rankings"). The client
-// submits raw match facts (score, level reached, win flag); the server clamps
-// them and derives Game Points itself — client-sent points are never trusted.
-// Results start as validation_status 'pending'; a later validation worker
-// (Milestone 7) can re-simulate replays and flip them to accepted/rejected.
-// Leaderboards aggregate pending + accepted so the loop works before the
-// worker exists, and exclude rejected.
-
+// History preserves claims. Only the verified, reviewed view drives competition.
+const RANKED = 'battlecity_ranked_matches';
+function eligibleLocal(row) {
+  return row?.validationStatus === 'accepted' && row.prizeReview?.decision === 'accepted' &&
+    row.provider === 'wallet' && row.mode === 'single' && row.independentlyVerified === true &&
+    Number.isInteger(row.levelNumber) && row.levelNumber >= 1 && row.levelNumber <= 35;
+}
 const TABLE_NAME = 'battlecity_match_results';
 const MAX_LEADERBOARD_LIMIT = 100;
 
 // Game point derivation, Mattle-Run-style: score contribution, per-level
 // clear bonus, win bonus, all under a hard per-match cap.
 const MAX_SCORE_INPUT = 1000000;
-const MAX_LEVEL_INPUT = 99;
+const MAX_LEVEL_INPUT = 35;
 const SCORE_DIVISOR = 10;
 const LEVEL_CLEAR_BONUS = 100;
 const WIN_BONUS = 500;
@@ -43,13 +43,17 @@ async function ensureSchema() {
   await database.assertMigrationsApplied();
 }
 
-// Derives Game Points from clamped match facts. Kept as a pure function so a
-// future validation worker can recompute and compare.
-function computeGamePoints(input) {
-  const score = clampInteger(input.score, 0, MAX_SCORE_INPUT);
-  const levelNumber = clampInteger(input.levelNumber, 1, MAX_LEVEL_INPUT);
-  const won = input.won === true;
+function validateFacts(input) {
+  if (!Number.isSafeInteger(input?.score) || input.score < 0 || input.score > MAX_SCORE_INPUT ||
+      !Number.isInteger(input.levelNumber) || input.levelNumber < 1 || input.levelNumber > MAX_LEVEL_INPUT ||
+      typeof input.won !== 'boolean' || (input.mode !== undefined && input.mode !== 'single')) {
+    throw new ReplayError(400, 'Invalid match facts');
+  }
+}
 
+function computeGamePoints(input) {
+  validateFacts(input);
+  const { score, levelNumber, won } = input;
   const scorePoints = Math.floor(score / SCORE_DIVISOR);
   const levelPoints = (levelNumber - 1) * LEVEL_CLEAR_BONUS;
   const winPoints = won ? WIN_BONUS : 0;
@@ -69,7 +73,8 @@ async function storeResult(player, season, input) {
     throw new Error('Invalid season');
   }
 
-  const facts = typeof input === 'object' && input !== null ? input : {};
+  validateFacts(input);
+  const facts = input;
   const result = {
     id: createResultId(),
     playerId: player.id,
@@ -82,9 +87,10 @@ async function storeResult(player, season, input) {
       typeof player.displayName === 'string' ? player.displayName : 'Player',
     seasonId: season.id,
     mode: 'single',
-    levelNumber: clampInteger(facts.levelNumber, 1, MAX_LEVEL_INPUT),
-    score: clampInteger(facts.score, 0, MAX_SCORE_INPUT),
-    gamePoints: computeGamePoints(facts),
+    levelNumber: facts.levelNumber,
+    score: facts.score,
+    gamePoints: 0,
+    rankedStart: facts.rankedStart === true,
     won: facts.won === true,
     replayId: typeof facts.replayId === 'string' ? facts.replayId : null,
     validationStatus: 'pending',
@@ -120,7 +126,6 @@ async function storeResult(player, season, input) {
         result.createdAt,
       ],
     );
-    await require('./playerStore').mergeHighscores(player.id, result.score, 0);
     return result;
   }
 
@@ -131,13 +136,11 @@ async function storeResult(player, season, input) {
     'utf8',
   );
 
-  // Personal high scores remain provisional; this does not approve a match/prize.
-  await require('./playerStore').mergeHighscores(player.id, result.score, 0);
   return result;
 }
 
 // Aggregated Game Points per player, ranked. seasonId null/'' => all-time.
-async function getLeaderboard(seasonId, limit = 20, acceptedOnly = false) {
+async function getLeaderboard(seasonId, limit = 20) {
   const safeLimit = Math.max(
     1,
     Math.min(MAX_LEADERBOARD_LIMIT, Number(limit) || 20),
@@ -149,17 +152,14 @@ async function getLeaderboard(seasonId, limit = 20, acceptedOnly = false) {
     await ensureSchema();
     const params = [];
     // Guests are virtual players — never ranked (services/playerPolicy.js).
-    let where = `validation_status <> 'rejected' AND provider = 'wallet' AND mode = 'single'`;
-    if (acceptedOnly) where += ` AND validation_status = 'accepted'
-      AND EXISTS (SELECT 1 FROM battlecity_match_prize_reviews review
-        WHERE review.result_id = ${TABLE_NAME}.id AND review.decision = 'accepted')`;
+    let where = 'TRUE';
     if (scopeSeasonId !== null) {
       params.push(scopeSeasonId);
       where += ` AND season_id = $${params.length}
         AND EXISTS (SELECT 1 FROM battlecity_season_passes pass
-          WHERE pass.player_id = ${TABLE_NAME}.player_id AND pass.season_id = $${params.length}
-            AND ${TABLE_NAME}.created_at >= pass.eligible_from
-            AND ${TABLE_NAME}.created_at < pass.expires_at)`;
+          WHERE pass.player_id = ${RANKED}.player_id AND pass.season_id = $${params.length}
+            AND ${RANKED}.created_at >= pass.eligible_from
+            AND ${RANKED}.created_at < pass.expires_at)`;
     }
     params.push(safeLimit);
 
@@ -170,7 +170,7 @@ async function getLeaderboard(seasonId, limit = 20, acceptedOnly = false) {
           MAX(display_name) AS display_name,
           SUM(game_points)::bigint AS total_points,
           COUNT(*)::int AS matches
-        FROM ${TABLE_NAME}
+        FROM ${RANKED}
         WHERE ${where}
         GROUP BY player_id
         ORDER BY total_points DESC, player_id ASC
@@ -189,7 +189,7 @@ async function getLeaderboard(seasonId, limit = 20, acceptedOnly = false) {
     }));
   }
 
-  const totals = await aggregateFileResults(scopeSeasonId, acceptedOnly);
+  const totals = await aggregateFileResults(scopeSeasonId);
   return totals
     .sort(
       (a, b) =>
@@ -202,7 +202,7 @@ async function getLeaderboard(seasonId, limit = 20, acceptedOnly = false) {
 
 // The rewards board is a separate, bounded scoring window. It uses the same
 // server-derived points as seasons and never admits guest or rejected runs.
-async function getLeaderboardInWindow(seasonId, startsAt, endsAt, limit = 10, playerId = null, acceptedOnly = false) {
+async function getLeaderboardInWindow(seasonId, startsAt, endsAt, limit = 10, playerId = null) {
   const safeLimit = Math.max(
     1,
     Math.min(MAX_LEADERBOARD_LIMIT, Number(limit) || 10),
@@ -218,11 +218,7 @@ async function getLeaderboardInWindow(seasonId, startsAt, endsAt, limit = 10, pl
   if (hasPersistentConfig()) {
     await ensureSchema();
     const params = [start.toISOString(), end.toISOString()];
-    let where = `validation_status <> 'rejected' AND provider = 'wallet' AND mode = 'single'
-      AND created_at >= $1 AND created_at < $2`;
-    if (acceptedOnly) where += ` AND validation_status = 'accepted'
-      AND EXISTS (SELECT 1 FROM battlecity_match_prize_reviews review
-        WHERE review.result_id = ${TABLE_NAME}.id AND review.decision = 'accepted')`;
+    let where = 'created_at >= $1 AND created_at < $2';
     if (scopeSeasonId !== null) {
       params.push(scopeSeasonId);
       where += ` AND season_id = $${params.length}`;
@@ -234,7 +230,7 @@ async function getLeaderboardInWindow(seasonId, startsAt, endsAt, limit = 10, pl
       `WITH totals AS (SELECT player_id, (array_agg(wallet_address ORDER BY created_at DESC, id DESC))[1] AS wallet_address,
         MAX(display_name) AS display_name, SUM(game_points)::bigint AS total_points,
         COUNT(*)::int AS matches
-       FROM ${TABLE_NAME} WHERE ${where}
+       FROM ${RANKED} WHERE ${where}
        GROUP BY player_id), ranked AS (
          SELECT *, ROW_NUMBER() OVER (ORDER BY total_points DESC, player_id ASC) AS rank
          FROM totals
@@ -252,32 +248,33 @@ async function getLeaderboardInWindow(seasonId, startsAt, endsAt, limit = 10, pl
     }));
   }
 
-  const totals = await aggregateFileResultsInWindow(scopeSeasonId, start, end, acceptedOnly);
+  const totals = await aggregateFileResultsInWindow(scopeSeasonId, start, end);
   return totals
     .sort((a, b) => b.totalPoints - a.totalPoints || (a.playerId < b.playerId ? -1 : 1))
     .map((row, index) => ({ rank: index + 1, ...row }))
     .filter((row) => row.rank <= safeLimit || row.playerId === playerId);
 }
 
-// Personal totals include guest progress without admitting guests to rankings.
 async function getPlayerStats(playerId) {
-  if (!isValidPlayerId(playerId)) return { rank: null, totalPoints: 0, matches: 0 };
+  const stats = { rank: null, totalPoints: 0, matches: 0, highscore: 0 };
+  if (!isValidPlayerId(playerId)) return stats;
   if (hasPersistentConfig()) {
     await ensureSchema();
     const result = await getPgPool().query(`SELECT COALESCE(SUM(game_points), 0)::bigint AS total_points,
-      COUNT(*)::integer AS matches FROM ${TABLE_NAME}
-      WHERE player_id = $1 AND mode = 'single' AND validation_status <> 'rejected'`, [playerId]);
-    return { rank: null, totalPoints: Number(result.rows[0].total_points), matches: Number(result.rows[0].matches) };
+      COUNT(*)::integer AS matches, COALESCE(MAX(score), 0) AS highscore
+      FROM ${RANKED} WHERE player_id=$1`, [playerId]);
+    const row = result.rows[0];
+    return { ...stats, totalPoints: Number(row.total_points), matches: Number(row.matches), highscore: Number(row.highscore) };
   }
   let files;
-  try { files = await fs.readdir(getDataDir()); } catch (error) { if (error.code === 'ENOENT') return { rank: null, totalPoints: 0, matches: 0 }; throw error; }
-  const stats = { rank: null, totalPoints: 0, matches: 0 };
+  try { files = await fs.readdir(getDataDir()); } catch (error) { if (error.code === 'ENOENT') return stats; throw error; }
   for (const file of files) {
     if (!file.endsWith('.json')) continue;
     const result = JSON.parse(await fs.readFile(path.join(getDataDir(), file), 'utf8'));
-    if (result.playerId === playerId && result.mode === 'single' && result.validationStatus !== 'rejected') {
-      stats.totalPoints += Number(result.gamePoints) || 0; stats.matches++;
-    }
+    if (result.playerId !== playerId || !eligibleLocal(result)) continue;
+    stats.totalPoints += Number(result.gamePoints) || 0;
+    stats.highscore = Math.max(stats.highscore, Number(result.score) || 0);
+    stats.matches++;
   }
   return stats;
 }
@@ -297,14 +294,14 @@ async function getPlayerRank(playerId, seasonId) {
     await ensureSchema();
     const params = [];
     // Guests are virtual players — never ranked (services/playerPolicy.js).
-    let where = `validation_status <> 'rejected' AND provider = 'wallet' AND mode = 'single'`;
+    let where = 'TRUE';
     if (scopeSeasonId !== null) {
       params.push(scopeSeasonId);
       where += ` AND season_id = $${params.length}
         AND EXISTS (SELECT 1 FROM battlecity_season_passes pass
-          WHERE pass.player_id = ${TABLE_NAME}.player_id AND pass.season_id = $${params.length}
-            AND ${TABLE_NAME}.created_at >= pass.eligible_from
-            AND ${TABLE_NAME}.created_at < pass.expires_at)`;
+          WHERE pass.player_id = ${RANKED}.player_id AND pass.season_id = $${params.length}
+            AND ${RANKED}.created_at >= pass.eligible_from
+            AND ${RANKED}.created_at < pass.expires_at)`;
     }
 
     const result = await getPgPool().query(
@@ -312,7 +309,7 @@ async function getPlayerRank(playerId, seasonId) {
         SELECT player_id,
           SUM(game_points)::bigint AS total_points,
           COUNT(*)::int AS matches
-        FROM ${TABLE_NAME}
+        FROM ${RANKED}
         WHERE ${where}
         GROUP BY player_id
       `,
@@ -361,7 +358,10 @@ async function getPlayerResults(playerId, limit = 10, offset = 0) {
       `
         SELECT m.id, m.season_id, m.mode, m.level_number, m.score, m.replay_id,
           m.game_points, m.won, m.validation_status, m.created_at,
-          (r.id IS NOT NULL) AS replay_available
+          (r.id IS NOT NULL) AS replay_available,
+          EXISTS (SELECT 1 FROM battlecity_ranked_starts b JOIN battlecity_unity_replay_sessions s
+            ON b.session_id=s.id WHERE s.match_result_id=m.id) AS ranked_start,
+          EXISTS (SELECT 1 FROM battlecity_ranked_matches a WHERE a.id=m.id) AS ranked
         FROM ${TABLE_NAME} m
         LEFT JOIN battlecity_replays r ON r.id = m.replay_id AND r.player_id = m.player_id
           AND r.validation_status <> 'rejected' AND jsonb_typeof(r.replay_json) = 'object'
@@ -379,9 +379,11 @@ async function getPlayerResults(playerId, limit = 10, offset = 0) {
       mode: row.mode,
       levelNumber: Number(row.level_number),
       score: Number(row.score),
-      gamePoints: Number(row.game_points),
+      gamePoints: row.ranked ? Number(row.game_points) : 0,
+      competitiveStatus: row.ranked ? 'ranked' : row.ranked_start ? 'pending' : 'unranked',
       won: row.won === true,
-      validationStatus: row.validation_status,
+      evidenceStatus: row.validation_status,
+      validationStatus: row.ranked || row.ranked_start ? row.validation_status : 'unranked',
       replayAvailable: row.replay_available === true,
       hasReplay: row.replay_available === true,
       replayId: row.replay_available === true ? row.replay_id : null,
@@ -519,7 +521,7 @@ async function getPublicPlayerReplay(playerId, resultId) {
   return replays.length > 0 ? replays : [source.replay_json];
 }
 
-async function aggregateFileResults(scopeSeasonId, acceptedOnly = false) {
+async function aggregateFileResults(scopeSeasonId) {
   const passes = scopeSeasonId === null ? null : new Map((await require('./competitionStore').listPasses(scopeSeasonId))
     .map((pass) => [pass.playerId, pass]));
   let files;
@@ -548,14 +550,7 @@ async function aggregateFileResults(scopeSeasonId, acceptedOnly = false) {
     if (typeof result !== 'object' || result === null) {
       continue;
     }
-    if (result.validationStatus === 'rejected') {
-      continue;
-    }
-    if (acceptedOnly && (result.validationStatus !== 'accepted' || result.prizeReview?.decision !== 'accepted')) continue;
-    // Guests are virtual players — never ranked (services/playerPolicy.js).
-    if (result.provider !== 'wallet' || result.mode !== 'single') {
-      continue;
-    }
+    if (!eligibleLocal(result)) continue;
     if (scopeSeasonId !== null && result.seasonId !== scopeSeasonId) {
       continue;
     }
@@ -581,7 +576,7 @@ async function aggregateFileResults(scopeSeasonId, acceptedOnly = false) {
   return Array.from(byPlayer.values());
 }
 
-async function aggregateFileResultsInWindow(scopeSeasonId, start, end, acceptedOnly = false) {
+async function aggregateFileResultsInWindow(scopeSeasonId, start, end) {
   const byPlayer = new Map();
   const latestResultByPlayer = new Map();
   let files;
@@ -592,8 +587,7 @@ async function aggregateFileResultsInWindow(scopeSeasonId, start, end, acceptedO
     try { result = JSON.parse(await fs.readFile(path.join(getDataDir(), file), 'utf8')); } catch { continue; }
     const createdAt = Date.parse(result?.createdAt);
     if (!Number.isFinite(createdAt) || createdAt < start.getTime() || createdAt >= end.getTime()) continue;
-    if (result.validationStatus === 'rejected' || result.provider !== 'wallet' || result.mode !== 'single') continue;
-    if (acceptedOnly && (result.validationStatus !== 'accepted' || result.prizeReview?.decision !== 'accepted')) continue;
+    if (!eligibleLocal(result)) continue;
     if (scopeSeasonId !== null && result.seasonId !== scopeSeasonId) continue;
     const row = byPlayer.get(result.playerId) || { playerId: result.playerId, walletAddress: result.walletAddress || null, displayName: result.displayName || 'Player', totalPoints: 0, matches: 0 };
     row.totalPoints += Number(result.gamePoints) || 0;
@@ -618,15 +612,19 @@ function updateLatestResultWallet(row, result, latestByPlayer) {
 }
 
 function toPublicResult(result, replayAvailable = typeof result.replayId === 'string' && result.validationStatus !== 'rejected') {
+  const ranked = result.ranked === true || eligibleLocal(result);
   return {
     id: result.id,
     seasonId: result.seasonId,
     mode: result.mode,
     levelNumber: result.levelNumber,
     score: result.score,
-    gamePoints: result.gamePoints,
+    gamePoints: ranked ? result.gamePoints : 0,
+    competitiveStatus: result.validationStatus === 'rejected' ? 'rejected' :
+      ranked ? 'ranked' : result.rankedStart ? 'pending' : 'unranked',
     won: result.won,
-    validationStatus: result.validationStatus,
+    evidenceStatus: result.validationStatus,
+    validationStatus: ranked || result.rankedStart || result.validationStatus === 'rejected' ? result.validationStatus : 'unranked',
     replayAvailable: replayAvailable === true,
     hasReplay: replayAvailable === true,
     replayId: replayAvailable === true ? result.replayId : null,
@@ -638,8 +636,12 @@ async function readResult(id, playerId) {
   if (typeof id !== 'string' || !/^mtc-[a-z0-9-]{1,100}$/i.test(id) || !isValidPlayerId(playerId)) return null;
   if (hasPersistentConfig()) {
     await ensureSchema();
-    const row = (await getPgPool().query(`SELECT * FROM ${TABLE_NAME} WHERE id=$1 AND player_id=$2`, [id, playerId])).rows[0];
-    return row ? { id: row.id, playerId: row.player_id, provider: row.provider, walletAddress: row.wallet_address,
+    const row = (await getPgPool().query(`SELECT m.*,
+      EXISTS (SELECT 1 FROM battlecity_ranked_starts b JOIN battlecity_unity_replay_sessions s
+        ON b.session_id=s.id WHERE s.match_result_id=m.id) AS ranked_start,
+      EXISTS (SELECT 1 FROM battlecity_ranked_matches a WHERE a.id=m.id) AS ranked
+      FROM ${TABLE_NAME} m WHERE id=$1 AND player_id=$2`, [id, playerId])).rows[0];
+    return row ? { rankedStart: row.ranked_start, ranked: row.ranked, id: row.id, playerId: row.player_id, provider: row.provider, walletAddress: row.wallet_address,
       displayName: row.display_name, seasonId: row.season_id, mode: row.mode, levelNumber: Number(row.level_number),
       score: Number(row.score), gamePoints: Number(row.game_points), won: row.won, replayId: row.replay_id,
       validationStatus: row.validation_status, createdAt: new Date(row.created_at).toISOString() } : null;
@@ -656,14 +658,6 @@ async function rejectPendingReplayResult(id, playerId) {
   const file = path.join(getDataDir(), `${id}.json`);
   const temporary = `${file}.${crypto.randomBytes(8).toString('hex')}.tmp`;
   await fs.writeFile(temporary, JSON.stringify(result)); await fs.rename(temporary, file);
-}
-
-function clampInteger(value, min, max) {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) {
-    return min;
-  }
-  return Math.max(min, Math.min(max, Math.floor(parsed)));
 }
 
 function createResultId() {
@@ -691,6 +685,7 @@ module.exports = {
   rejectPendingReplayResult,
   getPlayerStats,
   computeGamePoints,
+  validateFacts,
   getLeaderboard,
   getLeaderboardInWindow,
   getPlayerRank,

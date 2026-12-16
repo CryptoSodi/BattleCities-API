@@ -10,6 +10,7 @@ export function createJsonResponse(
 ): Response {
   const headers = createCorsHeaders(request, {
     'content-type': 'application/json',
+    'cache-control': 'private, no-store',
   });
 
   if (setCookie !== null) {

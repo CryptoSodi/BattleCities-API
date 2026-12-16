@@ -15,6 +15,8 @@ export async function POST(request: Request): Promise<Response> {
   if (request.headers.get('origin') === 'https://magic.battlecities.com')
     return json(request, { error: 'Use the MagicBlock session drop endpoint.' }, 409);
   const player = await resolvePlayer(request);
+  if (player && !await require('../../services/rateLimiter').allow('drop-roll', player.id))
+    return json(request, { error: 'Too many requests' }, 429);
   let body: any;
   try {
     body = await request.json();
@@ -37,7 +39,7 @@ export async function POST(request: Request): Promise<Response> {
       : { eligible: false, dropType: result?.dropType });
   } catch (error: any) {
     const status = error?.code === 'DROP_ROLL_LIMIT' ? 429 : 503;
-    return json(request, { eligible: false, error: error?.message || 'Drop roll failed.' }, status);
+    return json(request, { eligible: false, error: 'Drop roll unavailable.' }, status);
   }
 }
 

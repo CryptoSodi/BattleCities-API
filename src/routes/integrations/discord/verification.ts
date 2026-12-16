@@ -38,7 +38,7 @@ export async function POST(request: Request): Promise<Response> {
       403,
     );
   }
-  if (!rateLimiter.allow('discord-verification-code', player.id)) {
+  if (!await rateLimiter.allow('discord-verification-code', player.id)) {
     return createJsonResponse(
       request,
       { ok: false, error: 'Too many verification codes requested' },

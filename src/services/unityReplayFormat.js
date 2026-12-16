@@ -179,4 +179,4 @@ async function readBoundedJson(request, limit = LIMITS.maxBytes) {
     try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { invalid('Invalid JSON'); }
   } finally { reader.releaseLock(); }
 }
-module.exports = { FORMAT, LIMITS, ReplayError, validateSessionInput, validateReplay, validateClaim, payloadHash, readBoundedJson };
+module.exports = { FORMAT, LIMITS, ReplayError, validateSessionInput, validateReplay, validateClaim, validateJsonTree, validateMap, validateConfig, payloadHash, readBoundedJson };

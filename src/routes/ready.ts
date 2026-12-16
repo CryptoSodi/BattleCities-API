@@ -9,7 +9,7 @@ export async function GET(request: Request): Promise<Response> {
     const readiness = await database.getReadiness();
     return createJsonResponse(request, readiness);
   } catch (error) {
-    console.error('[battlecities-api] readiness check failed', error);
+    console.error('[battlecities-api] readiness check failed');
     return createJsonResponse(
       request,
       { ready: false, error: 'Database is not ready' },

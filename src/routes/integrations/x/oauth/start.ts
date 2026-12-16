@@ -12,7 +12,7 @@ export async function GET(request: Request): Promise<Response> {
   if (player === null || sessionId === null) {
     return xOAuth.redirectResponse(xOAuth.createFrontendRedirect('/?xError=login'));
   }
-  if (!rateLimiter.allow('x-oauth-start', player.id)) {
+  if (!await rateLimiter.allow('x-oauth-start', player.id)) {
     return xOAuth.redirectResponse(xOAuth.createFrontendRedirect('/?xError=rate'));
   }
   try {

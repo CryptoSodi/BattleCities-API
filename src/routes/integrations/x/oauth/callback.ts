@@ -14,7 +14,7 @@ export async function GET(request: Request): Promise<Response> {
   const state = url.searchParams.get('state');
   const sessionId = sessionIdentity.resolveSession(request.headers.get('cookie') || '');
   if (code === null || state === null || sessionId === null) return redirectError('login');
-  if (!rateLimiter.allow('x-oauth-callback', sessionId)) return redirectError('rate');
+  if (!await rateLimiter.allow('x-oauth-callback', sessionId)) return redirectError('rate');
   try {
     const session = await sessionStore.readSession(sessionId);
     if (!session?.playerId) return redirectError('login');
@@ -30,7 +30,7 @@ export async function GET(request: Request): Promise<Response> {
       : redirectError('linked');
   } catch (error) {
     // The service deliberately sanitizes X errors and never includes tokens.
-    console.warn('[battlecities-api] X OAuth callback failed', error);
+    console.warn('[battlecities-api] X OAuth callback failed');
     return redirectError('failed');
   }
 }

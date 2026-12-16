@@ -19,6 +19,8 @@ async function status() {
   const wallet = { configured: false, address, keypairValid: false, solBalance: null, skrBalance: null,
     checkedAt: new Date().toISOString(), error: null };
   const value = { workerEnabled: process.env.BATTLECITY_COMPETITIONS_WORKER_ENABLED === '1',
+    rankedStartsEnabled: process.env.BATTLECITY_RANKED_STARTS_ENABLED === '1',
+    gamingDeliveryEnabled: require('./leaderboardRewards').isPayoutWorkerEnabled(),
     deliveryEnabled: process.env.BATTLECITY_LEADERBOARD_REWARDS_ENABLED === '1',
     skr: { configured: !!token, mint: token?.mint || null, decimals: token?.decimals ?? null, programId: token?.programId || null },
     shop: { configured: config.quoteSecret.length >= 32 && config.treasury?.toBase58() === shop.TREASURY

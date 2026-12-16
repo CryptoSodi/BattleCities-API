@@ -40,7 +40,7 @@ beforeEach(async () => {
 afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
 async function record(id, overrides = {}) {
   const value = { id, playerId: player.id, provider: 'wallet', walletAddress: wallet, displayName: player.displayName,
-    seasonId: season.id, mode: 'single', score: 1000, gamePoints: 100, validationStatus: 'accepted', prizeReview: { decision: 'accepted' }, createdAt: '2026-10-05T10:00:00.000Z', ...overrides };
+    levelNumber: 1, independentlyVerified: true, seasonId: season.id, mode: 'single', score: 1000, gamePoints: 100, validationStatus: 'accepted', prizeReview: { decision: 'accepted' }, createdAt: '2026-10-05T10:00:00.000Z', ...overrides };
   await fs.writeFile(path.join(root, 'matches', `${id}.json`), JSON.stringify(value)); return value;
 }
 function settings() { return { ...config.defaults(), seasonPass: { enabled: true, skrPrice: '500', solPrice: '0.1' },
@@ -349,10 +349,14 @@ test('late verification credits an on-time payment, and rejects a payment outsid
 test('payout retries resend persisted bytes and stop after confirmation', async (t) => {
   const storage = require('../src/config/storageConfig');
   process.env.BATTLECITY_LEADERBOARD_REWARDS_ENABLED = '1';
+  process.env.BATTLECITY_RANKED_STARTS_ENABLED = '1';
   t.mock.method(storage, 'hasDatabaseConfig', () => true);
   const payout = { id: 'payout-test', status: 'prepared', delivery: { signature: 'known-signature',
     rawTransaction: Buffer.from('persisted signed transaction').toString('base64'), blockhash: 'known-blockhash', lastValidBlockHeight: 500 } };
   t.mock.method(store, 'getPayout', async () => payout);
+  const snapshot = { ...competitions.cycleAt(), closedAt: new Date().toISOString(), standingsVersion: 1, rows: [] };
+  t.mock.method(store, 'getPeriod', async () => snapshot);
+  t.mock.method(matches, 'getLeaderboardInWindow', async () => []);
   t.mock.method(store, 'finishPayout', async (_id, _signature, error) => { payout.status = error ? 'failed' : 'paid'; return payout; });
   let attempt = 0;
   const send = t.mock.fn(async (bytes) => {
@@ -371,9 +375,12 @@ test('payout retries resend persisted bytes and stop after confirmation', async 
 test('payout eligibility excludes pending client submissions', async () => {
   await record('accepted'); await record('pending', { validationStatus: 'pending', gamePoints: 1000 });
   const period = competitions.cycleAt(Date.parse('2026-10-05T10:00:00Z'));
-  assert.equal((await competitions.board(period))[0].totalPoints, 1100);
+  await record('out-of-range', { levelNumber: 99 });
+  await record('unsupported', { independentlyVerified: false });
+  assert.equal((await competitions.board(period))[0].totalPoints, 100);
+  assert.equal((await matches.getPlayerStats(player.id)).highscore, 1000);
   assert.equal((await competitions.board(period, true))[0].totalPoints, 100);
-  const result = await matches.submitResult(player, season, { score: 100000, validationStatus: 'accepted' });
+  const result = await matches.submitResult(player, season, { levelNumber: 1, score: 100000, won: true, validationStatus: 'accepted' });
   assert.equal(result.validationStatus, 'pending');
   assert.equal(result.prizeReview, undefined);
   await record('legacy-accepted', { prizeReview: undefined, gamePoints: 9999 });
@@ -399,6 +406,7 @@ test('closing a cycle freezes standings and allocates a prize once under retries
   assert.equal((await store.listPayouts({ periodId: period.id })).length, 1);
   await record('late', { gamePoints: 500 });
   assert.equal((await store.getPeriod(period.id)).rows[0].totalPoints, 100);
+  assert.equal(await competitions.snapshotNeedsReview(await store.getPeriod(period.id)), true);
   const payout = (await store.listPayouts({ periodId: period.id }))[0];
   assert.equal(payout.amount, '10');
   const first = { signature: 'signature-one', rawTransaction: 'private-bytes', lastValidBlockHeight: 100 };
@@ -521,4 +529,15 @@ test('PLAY checkout binds the verified mint, discounted SOL value and exact appr
   const ledger=require('../src/stores/ledgerStore');
   const entries=(await ledger.listEntriesForPlayer(player.id)).filter(e=>e.currency==='play');
   assert.equal(entries.length,1);assert.equal(entries[0].amount,-3200);
+});
+
+test('closed legacy gaming snapshots are held independently of trading standings', async () => {
+  const period = { scope: 'gaming', closedAt: '2026-10-05T11:00:00Z', rows: [{ totalPoints: 2000 }] };
+  assert.equal(competitions.archiveHeld(period), true);
+  assert.equal(competitions.archiveHeld({ ...period, standingsVersion: 1 }), false);
+  assert.equal(competitions.archiveHeld({ ...period, scope: 'trading' }), false);
+  assert.equal(period.rows.length, 1);
+  const reviews = require('../src/stores/matchPrizeReviewStore');
+  await record('mtc-legacy', { independentlyVerified: undefined, prizeReview: undefined, validationStatus: 'pending' });
+  await assert.rejects(reviews.review('mtc-legacy', 'accepted', 'Legacy evidence', 'ply-admin'), /Independent/);
 });
